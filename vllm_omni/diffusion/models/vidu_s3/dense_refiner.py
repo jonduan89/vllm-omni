@@ -444,7 +444,12 @@ def refiner_norm_rope(qkv: Tensor, q_norm: RMSNorm, k_norm: RMSNorm, phases: Rot
     """Convert [T,H,B,3,D] to BHTD, retaining FP32 through rotation."""
     if qkv.device.type == "npu" and qkv.shape[2] == 1:
         from vllm_omni.platforms.npu.models import vidu_s3
+        from vllm_omni.platforms.npu.models.vidu_s3_eagle import try_eagle_qkv
 
+        result = try_eagle_qkv(qkv.squeeze(2), q_norm.weight, k_norm.weight, *phases, mode="refiner")
+        if result is not None:
+            q, k, v, _ = result
+            return q, k, v
         result = vidu_s3.fused_norm_rope(
             qkv.squeeze(2), q_norm.weight, k_norm.weight, *phases, pro=False, raw=False, refiner=True
         )

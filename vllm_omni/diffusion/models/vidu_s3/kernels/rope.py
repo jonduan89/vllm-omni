@@ -456,8 +456,13 @@ def qkv_norm_rope(
     """
     if qkv.device.type == "npu":
         from vllm_omni.platforms.npu.models import vidu_s3
+        from vllm_omni.platforms.npu.models.vidu_s3_eagle import try_eagle_qkv
 
-        result = vidu_s3.fused_norm_rope(qkv, q_norm.weight, k_norm.weight, *phases, pro=pro, raw=raw)
+        result = None
+        if not pro and not raw:
+            result = try_eagle_qkv(qkv, q_norm.weight, k_norm.weight, *phases, mode="mini", fused=fused)
+        if result is None:
+            result = vidu_s3.fused_norm_rope(qkv, q_norm.weight, k_norm.weight, *phases, pro=pro, raw=raw)
         if result is not None:
             q, k, v, history = result
             assert history is not None

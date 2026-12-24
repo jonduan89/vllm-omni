@@ -1684,6 +1684,23 @@ def fused_qkv_split_pro_rmsnorm_grouped_rope(
         and num_heads <= 128
         and packed.numel() <= 2**31 - 1
     ):
+        from vllm_omni.platforms.npu.models.vidu_s3_eagle import try_eagle_qkv
+
+        result = try_eagle_qkv(
+            packed,
+            q_weight,
+            k_weight,
+            cos,
+            sin,
+            widths,
+            mode="pro",
+            pro_cache=_PRO_ROPE_K_CACHE_MODES[k_cache_mode],
+            fused=arith_mode == "fma_fp32",
+            eps=eps,
+        )
+        if result is not None:
+            return result
+
         eagle_v2 = _get_pro_qkv_rope_v2(packed.device)
         if eagle_v2 is not None:
             return eagle_v2(
