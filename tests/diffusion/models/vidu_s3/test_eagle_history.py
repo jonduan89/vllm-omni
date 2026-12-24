@@ -10,7 +10,6 @@ import torch
 from tests.helpers.mark import hardware_marks
 
 pytestmark = [pytest.mark.core_model, pytest.mark.diffusion]
-FLAG = "VLLM_OMNI_VIDU_EAGLE_HISTORY_ROPE"
 
 
 @pytest.mark.cpu
@@ -18,7 +17,6 @@ def test_history_cpu_falls_back_without_loading_sdk(monkeypatch):
     from vllm_omni.diffusion.models.vidu_s3 import dense_backbone as mini
     from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_history
 
-    monkeypatch.setenv(FLAG, "1")
     monkeypatch.setattr(eagle_history, "_load_eagle_history_rope", lambda: pytest.fail("SDK requested on CPU"))
     key = torch.ones(5, 2, 128, dtype=torch.bfloat16)
     phases = mini.RotaryPhases(torch.ones(5, 64), torch.zeros(5, 64), (32, 48, 48))
@@ -113,7 +111,7 @@ def test_only_prepared_video_prefix_is_mutated(monkeypatch):
     ],
 )
 @torch.inference_mode()
-def test_eagle_history_matches_native(device, tokens, heads, widths, use_bias, inplace, monkeypatch):
+def test_eagle_history_matches_native(device, tokens, heads, widths, use_bias, inplace):
     pytest.importorskip("torch_npu")
     if not torch.npu.is_available() or "Ascend950" not in torch.npu.get_device_name(0):
         pytest.skip("Requires Ascend 950")
@@ -130,10 +128,7 @@ def test_eagle_history_matches_native(device, tokens, heads, widths, use_bias, i
     angle = torch.randn(tokens, sum(widths) // 2, generator=rng)
     phases = RotaryPhases(angle.cos().to(device), angle.sin().to(device), widths)
     bias = torch.randn(128, generator=rng).bfloat16().to(device) if use_bias else None
-    monkeypatch.delenv(FLAG, raising=False)
-    assert try_eagle_history_rope(key, phases, bias=bias, inplace=inplace) is None
     expected = apply_rotary(key, phases, add_bias=bias)
-    monkeypatch.setenv(FLAG, "1")
     assert try_eagle_history_rope(key[:, ::2], phases) is None
     actual = try_eagle_history_rope(key, phases, bias=bias, inplace=inplace)
     assert actual is not None

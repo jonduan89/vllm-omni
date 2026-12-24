@@ -385,10 +385,17 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
         if not isinstance(self.enable_a5_dac, bool):
             raise ValueError("model_config.enable_a5_dac must be a boolean")
         self.ascend_avatar_fast = False
-        if self.task == "avatar" and self.device.type == "npu" and not od_config.step_execution:
-            from vllm_omni.platforms.npu.models.vidu_s3 import supports_avatar_acceleration
+        self.npu_static_kv = False
+        if self.task == "avatar" and self.device.type == "npu":
+            if od_config.step_execution:
+                from vllm_omni.platforms.npu import is_a5
 
-            self.ascend_avatar_fast = supports_avatar_acceleration(self.device)
+                # The memory planner must reserve the same history that the backbone prepares.
+                self.npu_static_kv = is_a5(self.device)
+            else:
+                from vllm_omni.platforms.npu.models.vidu_s3 import supports_avatar_acceleration
+
+                self.ascend_avatar_fast = supports_avatar_acceleration(self.device)
         self.loaded = False
         resident = cfg.get("keep_models_resident", None if self.variant == "mini" else False)
         if resident is not None and not isinstance(resident, bool):
@@ -407,15 +414,6 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
         self.stage_residency = cfg.get("stage_residency", "auto")
         if od_config.step_execution and self.stage_residency not in ("auto", "resident", "cpu_offload"):
             raise ValueError("Vidu S3 realtime stage_residency must be auto, resident or cpu_offload")
-        # Freeze the choice before AR admission so the worker and the memory planner
-        # always agree, even if the environment changes between requests.
-        self.npu_static_kv = (
-            od_config.step_execution
-            and self.device.type == "npu"
-            and self.task == "avatar"
-            and self.variant in ("mini", "pro")
-            and os.getenv("VLLM_OMNI_VIDU_STATIC_KV") == "1"
-        )
         self.avatar_cuda_graph = cfg.get("avatar_cuda_graph", False)
         if type(self.avatar_cuda_graph) is not bool:
             raise ValueError("model_config.avatar_cuda_graph must be a boolean")

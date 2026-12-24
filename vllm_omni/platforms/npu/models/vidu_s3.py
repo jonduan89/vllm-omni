@@ -7,10 +7,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import torch
@@ -153,7 +154,38 @@ def _a5_groupwise_int8(
             result.add_((dots[start - first : stop - first].float() * scales).sum(0))
 
 
+@lru_cache(maxsize=1)
+def _w8a8_dsl() -> ModuleType | None:
+    """Resolve the optional DSL once, only on eligible Ascend 950 projections."""
+    try:
+        from . import vidu_s3_cannbot
+    except (ImportError, OSError) as exc:
+        logger.warning_once("Vidu S3 W8A8 using native NPU kernels because CANNBot DSL is unavailable: %s", exc)
+        return None
+    return vidu_s3_cannbot
+
+
 def groupwise_int8_linear(
+    flat: Tensor,
+    grouped_weights: Tensor,
+    weight_scale: Tensor,
+    *,
+    min_amax: float,
+) -> Tensor:
+    """Prefer the DSL for supported Ascend 950 layouts and use ACLNN otherwise."""
+    if (
+        grouped_weights.shape[-1] in (64, 128)
+        and flat.is_contiguous()
+        and grouped_weights.is_contiguous()
+        and weight_scale.is_contiguous()
+        and is_a5(flat.device)
+        and (dsl := _w8a8_dsl()) is not None
+    ):
+        return dsl.groupwise_int8_linear(flat, grouped_weights, weight_scale, min_amax=min_amax)
+    return _native_groupwise_int8_linear(flat, grouped_weights, weight_scale, min_amax=min_amax)
+
+
+def _native_groupwise_int8_linear(
     flat: Tensor,
     grouped_weights: Tensor,
     weight_scale: Tensor,
@@ -169,18 +201,6 @@ def groupwise_int8_linear(
 
     m = flat.shape[0]
     n, groups, group_width = grouped_weights.shape
-    if (
-        os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL") == "1"
-        and group_width in (64, 128)
-        and flat.is_contiguous()
-        and grouped_weights.is_contiguous()
-        and weight_scale.is_contiguous()
-        and is_a5(flat.device)
-    ):
-        from .vidu_s3_cannbot import groupwise_int8_linear as dsl_linear
-
-        return dsl_linear(flat, grouped_weights, weight_scale, min_amax=min_amax)
-
     rows = flat.reshape(m, groups, group_width).float()
     activation_scale = rows.abs().amax(dim=-1).clamp_min(min_amax) * (1.0 / 127.0)
     row_scales = activation_scale.unsqueeze(-1)

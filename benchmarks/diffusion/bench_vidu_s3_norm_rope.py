@@ -3,7 +3,6 @@
 """Compare standalone CANNBot QKV kernels with native Vidu-S3 on one Ascend 950."""
 
 import argparse
-import os
 import statistics
 import time
 from functools import partial
@@ -14,10 +13,10 @@ import torch
 from vllm_omni.diffusion.models.vidu_s3.kernels.rope import qkv_norm_rope, video_rotary
 from vllm_omni.diffusion.models.vidu_s3.layers import RMSNorm
 from vllm_omni.diffusion.models.vidu_s3.moe_backbone import RMSNorm as ProRMSNorm
-from vllm_omni.platforms.npu.models import vidu_s3, vidu_s3_norm_rope
+from vllm_omni.platforms.npu.models import vidu_s3, vidu_s3_eagle, vidu_s3_norm_rope
 
 
-@patch.dict(os.environ, VLLM_OMNI_VIDU_EAGLE_V2="0")
+@patch.object(vidu_s3_eagle, "try_eagle_qkv", lambda *args, **kwargs: None)
 def measure(tokens: int, heads: int, pro: bool, raw: bool, args) -> None:
     x = torch.randn(tokens, heads, 3, 128, device="npu", dtype=torch.bfloat16)
     phases = video_rotary([(1, 1, tokens)], 3, 128, x.device, mode="exp" if pro else "exp2")

@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import os
 from functools import lru_cache
 from typing import Literal
 
@@ -48,8 +47,7 @@ def try_eagle_qkv(
 ) -> tuple[Tensor, Tensor, Tensor, Tensor | None] | None:
     """Read head-interleaved QKV and keep each stream's own rounding and cache policy."""
     if (
-        os.environ.get("VLLM_OMNI_VIDU_EAGLE_V2") != "1"
-        or qkv.device.type != "npu"
+        qkv.device.type != "npu"
         or qkv.ndim != 4
         or qkv.shape[2:] != (3, 128)
         or not 1 <= qkv.shape[1] <= 128

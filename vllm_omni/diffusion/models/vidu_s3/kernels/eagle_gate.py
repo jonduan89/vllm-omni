@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import os
 from functools import lru_cache
 from typing import Literal
 
@@ -13,7 +12,6 @@ from torch import Tensor, nn
 from vllm.logger import init_logger
 
 logger = init_logger(__name__)
-_GATE_FLAG = "VLLM_OMNI_VIDU_EAGLE_GATE_V2"
 NormMode = Literal["mini", "pro", "refiner"]
 
 
@@ -54,9 +52,17 @@ def _has_pro_bf16_audio_gate(rows: int) -> bool:
     return supported is not None and supported(rows)
 
 
+def _gate_op_for_device(device: torch.device):
+    if device.type != "npu":
+        return None
+    from vllm_omni.platforms.npu import is_a5
+
+    return _load_eagle_gate_v2() if is_a5(device) else None
+
+
 def prepare_gate_table(module: nn.Module, name: str, table: Tensor) -> None:
     """Cache effective gains and post-tanh gates. No extra +1 or tanh in the SDK."""
-    if os.environ.get(_GATE_FLAG) == "1":
+    if _gate_op_for_device(table.device) is not None:
         module.register_buffer(name, table.float().contiguous(), persistent=False)
 
 
@@ -87,18 +93,13 @@ class EagleGate:
     def for_stream(
         cls, x: Tensor, norm_mode: NormMode, selector: Tensor | int | None = None, *, audio: bool = False
     ) -> EagleGate | None:
-        if x.device.type != "npu" or os.environ.get(_GATE_FLAG) != "1":
-            return None
-        if norm_mode == "pro" and (
-            os.environ.get("VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2", "1") != "1" or x.ndim != 2 or x.shape[1] != 4096
-        ):
-            return None
         if (
             x.dtype != torch.bfloat16
             or x.numel() == 0
             or not (x.ndim == 2 or (x.ndim == 3 and x.shape[0] == 1))
             or x.shape[-1] > 4096
             or x.shape[-1] % 128
+            or (norm_mode == "pro" and (x.ndim != 2 or x.shape[1] != 4096))
         ):
             return None
         indices = selector if isinstance(selector, Tensor) else None
@@ -107,11 +108,7 @@ class EagleGate:
         ):
             return None
 
-        from vllm_omni.platforms.npu import is_a5
-
-        if not is_a5(x.device):
-            return None
-        op = _load_eagle_gate_v2()
+        op = _gate_op_for_device(x.device)
         if op is None or (norm_mode == "pro" and not _has_pro_gate(x.shape[0])):
             return None
         # TP4 splits the 25 Pro audio tokens into 7/6/6/6. Caption and

@@ -10,7 +10,6 @@ import torch
 from tests.helpers.mark import hardware_marks
 
 pytestmark = [pytest.mark.core_model, pytest.mark.diffusion]
-FLAG = "VLLM_OMNI_VIDU_EAGLE_HISTORY_ROPE"
 
 
 @pytest.mark.cpu
@@ -30,9 +29,11 @@ def test_pro_prepares_per_chunk_and_retains_raw_keys(monkeypatch, sink):
 
     def layer():
         weight = SimpleNamespace(weight=torch.ones(128, dtype=m.dtype))
-        return SimpleNamespace(self_attention=SimpleNamespace(
-            r_embed=SimpleNamespace(weight=torch.zeros(1, 128)), k_layernorm=weight, a_k_layernorm=weight
-        ))
+        return SimpleNamespace(
+            self_attention=SimpleNamespace(
+                r_embed=SimpleNamespace(weight=torch.zeros(1, 128)), k_layernorm=weight, a_k_layernorm=weight
+            )
+        )
 
     m.vidu_blocks = [layer(), layer()]
     m.reset()
@@ -168,12 +169,9 @@ def test_pro_history_matches_native(device, tokens, heads, widths, use_bias, mon
     bias = torch.randn(128, generator=rng).bfloat16().to(device) if use_bias else None
     angle = torch.randn(tokens, sum(widths) // 2, generator=rng)
     phases = pro.RotaryPhases(angle.cos().to(device), angle.sin().to(device), widths)
-    monkeypatch.setenv(FLAG, "0")
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
     expected = pro.apply_rotary(key, phases, norm_weight=gain, apply_norm=True, norm_bf16_gain=True)
     if bias is not None:
         expected = expected + bias
-    monkeypatch.setenv(FLAG, "1")
     dispatch = eagle_history.try_eagle_history_rope
     assert dispatch(key, phases, norm_weight=gain.float()) is None
     assert dispatch(key, phases, norm_weight=gain, inplace=True) is None

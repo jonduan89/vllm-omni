@@ -1012,7 +1012,7 @@ def test_vidu_s3_video_codec_fast_path_interleaved_causal_parity(device: torch.d
         (128, 3, torch.float32),
     ],
 )
-def test_vidu_cannbot_w8a8(device: torch.device, width: int, groups: int, dtype: torch.dtype, monkeypatch) -> None:
+def test_vidu_cannbot_w8a8(device: torch.device, width: int, groups: int, dtype: torch.dtype) -> None:
     from unittest.mock import patch
 
     pytest.importorskip("cannbotdsl")
@@ -1032,10 +1032,8 @@ def test_vidu_cannbot_w8a8(device: torch.device, width: int, groups: int, dtype:
     torch.testing.assert_close(q, expected_q, rtol=0, atol=0)
     torch.testing.assert_close(scale, expected_scale, rtol=0, atol=0)
 
-    switch = "VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL"
-    monkeypatch.delenv(switch, raising=False)
-    expected = vidu_s3.groupwise_int8_linear(x, weights, scales, min_amax=1e-6)
-    monkeypatch.setenv(switch, "1")
+    with patch.object(vidu_s3, "_w8a8_dsl", return_value=None):
+        expected = vidu_s3.groupwise_int8_linear(x, weights, scales, min_amax=1e-6)
     with patch.object(vidu_s3_cannbot, "groupwise_int8_linear", wraps=vidu_s3_cannbot.groupwise_int8_linear) as op:
         actual = vidu_s3.groupwise_int8_linear(x, weights, scales, min_amax=1e-6)
     op.assert_called_once()
@@ -1044,14 +1042,13 @@ def test_vidu_cannbot_w8a8(device: torch.device, width: int, groups: int, dtype:
 
 
 @pytest.mark.parametrize("device", [_ASCEND[1]], indirect=True)
-def test_vidu_cannbot_short_quant_graph(device: torch.device, monkeypatch) -> None:
+def test_vidu_cannbot_short_quant_graph(device: torch.device) -> None:
     pytest.importorskip("cannbotdsl")
     from vllm_omni.platforms.npu.graph_tools import NPUExactGraphRunner
     from vllm_omni.platforms.npu.models import vidu_s3_cannbot as dsl
 
     if not NPUExactGraphRunner.is_supported() or not hasattr(torch.npu, "graph_pool_handle"):
         pytest.skip("Requires NPUGraph with a dedicated graph pool")
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH", "1")
     x = torch.randn((4128, 4096), device=device, dtype=torch.bfloat16)
     for width in (64, 128):
         ref, scale = dsl._quantize_eager(x, width, 1e-6)
@@ -1090,7 +1087,7 @@ def test_vidu_cannbot_qkv_norm_rope(
     for norm in norms:
         norm.weight.copy_(torch.rand(128, generator=generator) + 0.5)
         norm.to(device)
-    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
+    monkeypatch.setattr("vllm_omni.platforms.npu.models.vidu_s3_eagle._extended_eagle_v2", lambda: None)
     expected = qkv_norm_rope(x, *norms, phases, pro=pro, raw=raw, fused=pro and not raw)
     args = (norms[0].weight, norms[1].weight, *phases)
     actual = vidu_s3.fused_norm_rope(x, *args, pro=pro, raw=raw)
@@ -1122,11 +1119,10 @@ def test_vidu_eagle_prepared_kv(device: torch.device, monkeypatch) -> None:
     norms = [RMSNorm(128, dtype=x.dtype).to(device) for _ in range(2)]
     bias = torch.randn(128, device=device, dtype=x.dtype)
     keys = x.new_zeros((19, 32, 128))
-    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
+    monkeypatch.setattr(vidu_s3_eagle, "_extended_eagle_v2", lambda: None)
     q, k, v, history = qkv_norm_rope(x, *norms, phases)
     op = Mock(return_value=(q.clone(), k.clone(), v.clone(), history.clone()))
     monkeypatch.setattr(vidu_s3_eagle, "_extended_eagle_v2", lambda: op)
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
     q_bias, k_bias, v_bias, saved = qkv_norm_rope(x, *norms, phases, add_bias=bias, k_out=keys[1:-1], write=False)
     op.assert_called_once()
     assert op.call_args.kwargs["k_cache_mode"] == 2
@@ -1158,7 +1154,7 @@ def test_vidu_cannbot_refiner_norm_rope(device: torch.device, audio: bool, monke
     norms = [RMSNorm(128, dtype=torch.bfloat16).to(device) for _ in range(2)]
     for norm in norms:
         norm.weight.copy_(torch.rand(128, generator=gen) + 0.5)
-    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
+    monkeypatch.setattr("vllm_omni.platforms.npu.models.vidu_s3_eagle._extended_eagle_v2", lambda: None)
     expected = refiner_norm_rope(x, *norms, phases)
     result = vidu_s3.fused_norm_rope(
         x.squeeze(2), norms[0].weight, norms[1].weight, *phases, pro=False, raw=False, refiner=True

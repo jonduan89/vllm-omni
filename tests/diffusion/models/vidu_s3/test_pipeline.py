@@ -1870,11 +1870,10 @@ def test_avatar_npu_static_kv_budget(tmp_path, monkeypatch, cp):
         lambda *_: ({"num_attention_heads": 32, "hidden_size": 4096, "num_layers": 24}, None),
     )
     monkeypatch.setattr(dense_backbone, "ViduS3DenseBackbone", lambda **kw: SimpleNamespace(npu_static_kv=False))
-    monkeypatch.delenv("VLLM_OMNI_VIDU_STATIC_KV", raising=False)
+    monkeypatch.setattr("vllm_omni.platforms.npu.is_a5", lambda device: False)
     off = ViduS3Pipeline(od_config=config)
-    monkeypatch.setenv("VLLM_OMNI_VIDU_STATIC_KV", "1")
+    monkeypatch.setattr("vllm_omni.platforms.npu.is_a5", lambda device: True)
     on = ViduS3Pipeline(od_config=config)
-    monkeypatch.setenv("VLLM_OMNI_VIDU_STATIC_KV", "0")
     assert not off.load_backbone().npu_static_kv
     assert on.load_backbone().npu_static_kv
     # Simulate sharded heads after construction without setting up distributed workers.
@@ -1898,9 +1897,9 @@ def test_pro_static_history_uses_local_heads(tmp_path, monkeypatch):
         "resolve_checkpoint",
         lambda *_: ({"num_attention_heads": 32, "hidden_size": 4096, "num_layers": 29}, None),
     )
-    monkeypatch.delenv("VLLM_OMNI_VIDU_STATIC_KV", raising=False)
     off = ViduS3Pipeline(od_config=config)
     on = ViduS3Pipeline(od_config=config)
+    assert not off.npu_static_kv
     # Exercise the per-TP memory calculation even on CPU-only CI.
     on.npu_static_kv = True
     before, after = off.ar_diffusion_kv_cache_spec(), on.ar_diffusion_kv_cache_spec()

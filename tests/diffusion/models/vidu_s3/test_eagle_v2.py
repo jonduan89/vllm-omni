@@ -66,11 +66,10 @@ def test_extended_dispatch(monkeypatch, widths, mode, cache, strided):
 
     args = [proxy(x) for x in (packed, gain, gain, phase, phase)]
     op = Mock(return_value=(1, 2, 3) if cache is None else (1, 2, 3, cache))
-    monkeypatch.setattr(eagle, "is_a5", lambda _: True)
     monkeypatch.setattr(eagle, "_extended_eagle_v2", lambda: op)
-    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
+    monkeypatch.setattr(eagle, "is_a5", lambda _: False)
     assert eagle.try_eagle_qkv(*args, widths, mode=mode) is None
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
+    monkeypatch.setattr(eagle, "is_a5", lambda _: True)
     assert eagle.try_eagle_qkv(*args, (64,), mode=mode) is None
     fused = mode == "pro" and cache == 2
     result = eagle.try_eagle_qkv(*args, widths, mode=mode, pro_cache=cache if mode == "pro" else 0, fused=fused)
@@ -107,7 +106,6 @@ def test_eagle_v2_model_paths(device, widths, heads, monkeypatch):
     from vllm_omni.diffusion.models.vidu_s3.layers import RMSNorm
     from vllm_omni.platforms.npu.models import vidu_s3_eagle as eagle
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
     op = Mock(wraps=eagle._extended_eagle_v2())
     monkeypatch.setattr(eagle, "_extended_eagle_v2", lambda: op)
     rng = torch.Generator().manual_seed(1195)

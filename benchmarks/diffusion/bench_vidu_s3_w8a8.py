@@ -4,7 +4,6 @@
 
 import argparse
 import json
-import os
 import statistics
 from functools import partial
 from pathlib import Path
@@ -63,7 +62,7 @@ def bench(m, n, k, width, args):
     x[0].zero_()
     weight = torch.randint(-127, 128, (n, g, width), dtype=torch.int8, device="npu")
     ws = torch.rand((n, g), dtype=torch.float32, device="npu") * 0.01
-    ops = (baseline, dsl)
+    ops = (baseline._native_groupwise_int8_linear, dsl.groupwise_int8_linear)
     quant = [partial(fn, x, width, MIN_AMAX) for fn in (native_quantize, dsl._quantize_rows)]
     q, sa = quant[0]()
     q2, sa2 = quant[1]()
@@ -74,7 +73,7 @@ def bench(m, n, k, width, args):
     for fn in mm:
         fn()
     checks["matmul"] = errors(*outs)
-    linear = [partial(op.groupwise_int8_linear, x, weight, ws, min_amax=MIN_AMAX) for op in ops]
+    linear = [partial(op, x, weight, ws, min_amax=MIN_AMAX) for op in ops]
     expected, actual = linear[0](), linear[1]()
     checks["linear"] = errors(expected, actual)
     for ref, got in (outs, (expected, actual)):
@@ -102,8 +101,6 @@ def main():
     args = parser.parse_args()
     if min(args.iters, args.rounds, args.warmup) < 1:
         parser.error("Warmup, rounds and iters must all be positive")
-    # Always use the mainline ACLNN implementation as the reference.
-    os.environ.pop("VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL", None)
     torch.npu.set_device(0)
     torch.manual_seed(args.seed)
     report = {
@@ -111,7 +108,6 @@ def main():
         "torch": torch.__version__,
         "torch_npu": torch_npu.__version__,
         "cannbot": cannbotdsl.__version__,
-        "quant_graph_requested": os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH") == "1",
         "config": vars(args),
         "cases": [],
     }

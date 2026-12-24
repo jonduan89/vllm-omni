@@ -36,7 +36,6 @@ def test_gate_handoff(monkeypatch, path):
     is_mini = path in ("mini", "prepared")
     rng = torch.Generator().manual_seed(604)
     width, depth = 128, 3
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_GATE_V2", "1")
 
     def data(*dims):
         return torch.randn(*dims, width, generator=rng).bfloat16()
@@ -54,7 +53,6 @@ def test_gate_handoff(monkeypatch, path):
         block.a_modulation = data(4).float()
         table = data(2, 4)
         block.x_modulation = table if is_mini else table.float()
-        eagle_gate.prepare_gate_table(block, "gate_x", table if is_mini else table.transpose(0, 1))
         stack.vidu_blocks.append(block)
     head = _empty(mini.FinalLayer if is_mini else refiner.FinalLayer)
     head.norm = norm
@@ -73,6 +71,8 @@ def test_gate_handoff(monkeypatch, path):
         return stack._forward_blocks(video, audio, selector, None, None)
 
     # Exercise the real CPU fallback first, then substitute a CPU stand-in for the SDK alone.
+    eagle_gate.prepare_gate_table(head, "gate_scale", head.scale)
+    assert not hasattr(head, "gate_scale")
     assert eagle_gate.EagleGate.for_stream(video, "mini") is None
     expected = run()
     calls = {7: [], 3: []}
@@ -97,6 +97,10 @@ def test_gate_handoff(monkeypatch, path):
     def stream(_x, norm_mode, selector=None):
         return eagle_gate.EagleGate(op, norm_mode, selector if isinstance(selector, torch.Tensor) else None)
 
+    monkeypatch.setattr(eagle_gate, "_gate_op_for_device", lambda _: op)
+    for block in stack.vidu_blocks:
+        table = block.x_modulation
+        eagle_gate.prepare_gate_table(block, "gate_x", table if is_mini else table.transpose(0, 1))
     monkeypatch.setattr(eagle_gate.EagleGate, "for_stream", staticmethod(stream))
     actual = run()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -145,7 +149,6 @@ def test_refiner_gate_uses_reference_arithmetic(monkeypatch, fast, available, ex
     from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_gate
     from vllm_omni.platforms import npu
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_GATE_V2", "1")
     monkeypatch.setattr(npu, "is_a5", lambda device: True)
     monkeypatch.setattr(utils, "ascend_fast_mode", lambda device: fast)
     monkeypatch.setattr(eagle_gate, "_has_refiner_torch_gate", lambda rows: rows == 27 and available)

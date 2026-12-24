@@ -162,9 +162,9 @@ cached thought tokens or receiving incomplete image/CFG coverage is rejected
 before injection. Full recomputation can still drop thoughts. Standalone text
 requests and AR outputs without a completed CoT retain their template path.
 
-## Vidu-S3 RoPE on Ascend
+## Vidu-S3 operators on Ascend
 
-On Ascend 950, `VLLM_OMNI_VIDU_EAGLE_V2=1` selects the extended MindIE-SD
+On Ascend 950, Vidu-S3 automatically selects the extended MindIE-SD
 Eagle V2 operator for compatible BF16 projections in Mini, Pro and the
 refiner. The wrapper must advertise `EAGLE_QKV_V2_SUPPORTS_MINI_CACHE`
 and the native schema must support `rope_sections` and the cache and
@@ -172,17 +172,17 @@ precision options. Mini caches normalized K before RoPE. The refiner
 keeps FP32 through rotation and returns no history. Run
 `test_eagle_v2_model_paths` to check the extended operator.
 
-If the extension is unavailable or disabled, Pro Avatar and Editing still
+If the extension is unavailable, Pro Avatar and Editing still
 check for the standard Eagle V2 API. This check requires list-valued
 `rotary_dim` on both sides of the binding and rejects `rope_sections`
 because older plugins can round RMSNorm differently. Unsupported cases
 use the model implementation. Run `test_vidu_pro_eagle_v2_matches_reference`
 to check Q, K, V and cached keys with the standard API.
 
-With `VLLM_OMNI_VIDU_STATIC_KV=1`, realtime Mini and Pro Avatar reuse
-prepared history across denoising steps within one generation chunk.
-`VLLM_OMNI_VIDU_EAGLE_HISTORY_ROPE=1` enables EagleHistoryRope for supported
-video and audio keys. Pro Avatar caches raw keys, so it applies RMSNorm
+On Ascend 950, realtime Mini and Pro Avatar prepare history once per chunk
+and reuse it across denoising steps. The memory planner reserves the extra
+K/V buffers for each rank's local heads before admission. EagleHistoryRope
+rotates supported video and audio keys. Pro Avatar caches raw keys, so it applies RMSNorm
 and BF16 gain before rotation. Pro Editing caches rotated sink keys and
 normalized rolling keys and skips normalization when rotating rolling keys.
 If EagleHistoryRope is unavailable, Pro can use the optional MindIE-SD
@@ -191,6 +191,11 @@ entry point also handles the last Avatar layer's reference keys. If it is
 missing, the model uses its own rotary implementation.
 On CUDA and ROCm, Editing continues to normalize the target key in PyTorch
 before applying rotary embeddings, even when the step discards that key.
+
+Gate V2 fuses residual gating, normalization and modulation on supported
+streams. Each stream keeps the same implementation throughout its stack.
+Eligible W8A8 projections use CANNBot DSL when installed. Only BF16 inputs
+of shape `[4128, 4096]` qualify for quantization graph replay.
 
 ## Shared RMSNorm residual precision on NPU
 

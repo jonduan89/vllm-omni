@@ -25,7 +25,6 @@ def test_pro_gate_handoff(monkeypatch, cached_refs, cached_caption, bf16_audio):
     from vllm_omni.diffusion.models.vidu_s3 import moe_backbone as pro
     from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_gate
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_GATE_V2", "1")
     rng = torch.Generator().manual_seed(604)
     width, depth = (4096 if bf16_audio else 128), 3
     norm = pro.RMSNorm(width, affine=False)
@@ -86,12 +85,9 @@ def test_pro_gate_handoff(monkeypatch, cached_refs, cached_caption, bf16_audio):
         block.self_attention = attention(i)
         block.x_mlp, block.a_mlp, block.c_mlp = dense if i == 0 else routed, dense, dense
         block.x_modulation, block.a_modulation, block.c_modulation = data(2, 4), data(4), data(4)
-        for key in ("x", "a", "c"):
-            eagle_gate.prepare_gate_table(block, "gate_" + key, getattr(block, key + "_modulation"))
         model.vidu_blocks.append(block)
     model.final_layer = _empty(pro.FinalLayer)
     model.final_layer.norm, model.final_layer.linear, model.final_layer.scale = norm, nn.Identity(), data(2)
-    eagle_gate.prepare_gate_table(model.final_layer, "gate_scale", model.final_layer.scale)
     video = data(28).T.reshape(1, width, 1, 4, 7)
     audio, prompt = data(25).T[None], data(16)
     refs = (data(12).T.reshape(1, width, 1, 3, 4),)
@@ -143,6 +139,11 @@ def test_pro_gate_handoff(monkeypatch, cached_refs, cached_caption, bf16_audio):
         streams.append(gate)
         return gate
 
+    monkeypatch.setattr(eagle_gate, "_gate_op_for_device", lambda _: op)
+    for block in model.vidu_blocks:
+        for key in ("x", "a", "c"):
+            eagle_gate.prepare_gate_table(block, "gate_" + key, getattr(block, key + "_modulation"))
+    eagle_gate.prepare_gate_table(model.final_layer, "gate_scale", model.final_layer.scale)
     monkeypatch.setattr(pro.EagleGate, "for_stream", staticmethod(stream))
     for _ in range(2):
         torch.testing.assert_close(run(), expected, rtol=0, atol=0)
@@ -171,8 +172,6 @@ def test_pro_gate_handoff(monkeypatch, cached_refs, cached_caption, bf16_audio):
 def test_bf16_audio_capability(monkeypatch, rows, audio, supported, expected):
     from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_gate
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_GATE_V2", "1")
-    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2", "1")
     monkeypatch.setitem(sys.modules, "vllm_omni.platforms.npu", SimpleNamespace(is_a5=lambda d: True))
     sdk = SimpleNamespace(supports_pro_dsl_gate=lambda n: True)
     if supported is not None:

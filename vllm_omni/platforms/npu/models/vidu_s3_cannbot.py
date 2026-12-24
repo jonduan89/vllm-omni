@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 """Optional CANNBot-DSL kernels for Vidu S3 W8A8 projections on Ascend 950."""
 
-import os
 import threading
 from functools import lru_cache
 
@@ -115,11 +114,7 @@ _graph_state = threading.local()
 
 
 def _quantize_rows(flat: Tensor, group_width: int, min_amax: float) -> tuple[Tensor, Tensor]:
-    if (
-        flat.shape == (4128, 4096)
-        and flat.dtype == torch.bfloat16
-        and os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH") == "1"
-    ):
+    if flat.shape == (4128, 4096) and flat.dtype == torch.bfloat16:
         from vllm_omni.platforms.npu.graph_tools import NPUExactGraphRunner
 
         # Isolate mutable staging buffers by thread and stream. The runner
@@ -128,7 +123,7 @@ def _quantize_rows(flat: Tensor, group_width: int, min_amax: float) -> tuple[Ten
             _graph_state.runner = NPUExactGraphRunner(
                 max_graphs=2,
                 component_name="Vidu S3 W8A8 quantization",
-                disable_config_hint="unset VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH",
+                disable_config_hint="run with the native NPU kernels in an environment without cannbotdsl",
                 use_shared_pool=False,
             )
         return _graph_state.runner.run(

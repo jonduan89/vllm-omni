@@ -192,20 +192,11 @@ For Avatar and Editing over WebSocket, see the
 
 Use a MindIE-SD build that extends [PR #1195](https://gitcode.com/Ascend/MindIE-SD/pull/1195)
 with Mini key caching, EagleHistoryRope and EagleIndexedGateNormModulateV2.
-The W8A8 projections also need `cannbot-dsl` and a working CANN compiler
-(tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). Enable these paths before
-starting the workers. Warm up each resolution because the first call for a
-new shape and dtype may compile a program.
-
-```bash
-export VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL=1
-export VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH=1
-export VLLM_OMNI_VIDU_STATIC_KV=1
-export VLLM_OMNI_VIDU_EAGLE_HISTORY_ROPE=1
-export VLLM_OMNI_VIDU_EAGLE_V2=1
-export VLLM_OMNI_VIDU_EAGLE_GATE_V2=1
-export VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2=1
-```
+For W8A8 acceleration, install `cannbot-dsl` and a working CANN compiler
+(tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). Workers automatically
+select compatible operators. No Vidu-specific environment settings are
+needed. Warm up each resolution because the first call for a new shape
+and dtype may compile a program.
 
 ### Eagle normalization, RoPE and modulation
 
@@ -217,28 +208,27 @@ export VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2=1
 - **EagleHistoryRope** rotates cached video and audio keys for Mini and Pro
   Avatar. Mini stores normalized keys. Pro Avatar stores raw keys, so the
   operator applies RMSNorm and BF16 gain before rotation. Only video
-  receives the identity embedding. With static KV, realtime Avatar prepares
-  history once per generation chunk and reuses it across denoising steps.
+  receives the identity embedding. Realtime Avatar prepares history once
+  per generation chunk and reuses it across denoising steps. The memory
+  planner reserves space for the extra keys and values on each rank.
 - **EagleIndexedGateNormModulateV2** combines residual gating, RMSNorm and
   modulation for supported Mini, Pro Avatar and refiner streams. The
-  refiner uses FP32 scales and can select a scale per token. The Pro
-  switch controls Pro participation when the main Gate V2 switch is on.
+  refiner uses FP32 scales and can select a scale per token.
 
 Unsupported inputs or missing Eagle operators use the model's existing
-fallbacks. For a byte comparison of Eagle OFF and ON, keep both W8A8
-switches unchanged. Different W8A8 implementations can round FP32 partial
+fallbacks. For a byte comparison, keep the W8A8 implementation identical
+between runs. Different W8A8 implementations can round FP32 partial
 sums differently and change the output.
 
 ### W8A8 projections
 
-Set `VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL=1` to use the DSL row quantizer and
-INT8 matrix multiplication with per-group scales on Ascend 950DT. This
-requires contiguous inputs, weights and scales with a group width of 64 or
-128. Other projections keep the default implementation.
+On Ascend 950DT, the DSL row quantizer and INT8 matrix multiplication
+with per-group scales require contiguous inputs, weights and scales with
+a group width of 64 or 128. Other projections and environments without
+the DSL package use the native implementation.
 
-For repeated BF16 inputs of shape `[4128, 4096]`, the optional
-`VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH=1` switch captures just the
-quantization kernel. Use it with `VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL=1`.
+For repeated BF16 inputs of shape `[4128, 4096]`, the graph runner
+captures only the quantization kernel.
 The graph runner captures at most two signatures per thread. Each signature
 retains an input and both outputs (about 49–50 MiB plus graph overhead).
 First capture includes device synchronization. Replay includes copying the
@@ -250,7 +240,7 @@ Run the single-device comparison from the repository root with one available
 
 ```bash
 python -m benchmarks.diffusion.bench_vidu_s3_w8a8 --output vidu-w8a8.json
-VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH=1 python -m benchmarks.diffusion.bench_vidu_s3_w8a8 \
+python -m benchmarks.diffusion.bench_vidu_s3_w8a8 \
     --short-only --output vidu-w8a8-short-graph.json
 ```
 

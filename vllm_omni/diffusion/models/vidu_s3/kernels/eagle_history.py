@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-"""Opt-in Ascend 950 history RoPE for Mini and Pro Avatar keys."""
+"""Ascend 950 history RoPE for Mini and Pro Avatar keys."""
 
 from __future__ import annotations
 
 import inspect
-import os
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -53,10 +52,9 @@ def try_eagle_history_rope(
     Video uses three sections and optional identity bias after BF16 rounding.
     Audio rotates only the first 32 channels of each normalized head.
     """
-    if key.device.type != "npu" or os.environ.get("VLLM_OMNI_VIDU_EAGLE_HISTORY_ROPE") != "1":
-        return None
     if (
-        key.ndim != 3
+        key.device.type != "npu"
+        or key.ndim != 3
         or key.shape[2] != 128
         or not 1 <= key.shape[1] <= 128
         or not 0 < key.numel() <= 2**31 - 1
