@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-"""Optional Vidu QKV dispatch for MindIE-SD's extended rope_sections API."""
+"""Dispatch Vidu QKV and cached history keys through MindIE-SD Eagle V2."""
 
 from __future__ import annotations
 
+import inspect
 from functools import lru_cache
 from typing import Literal
 
@@ -13,8 +14,8 @@ from torch import Tensor
 from vllm_omni.platforms.npu import is_a5
 
 
-@lru_cache(maxsize=1)
-def _extended_eagle_v2():
+@lru_cache(maxsize=2)
+def _extended_eagle_v2(*, history: bool = False):
     """Older rope_sections plugins round the Mini cache like Pro. Require the extension."""
     try:
         from mindiesd import fused_ops
@@ -29,7 +30,18 @@ def _extended_eagle_v2():
     names = {arg.name for arg in native._schema.arguments}
     if not {"rope_sections", "rope_fused", "norm_out_fp32", "norm_bf16_gain", "k_cache_mode"} <= names:
         return None
-    return getattr(fused_ops, "eagle_split_norm_rope_concat_v2", None)
+    op = getattr(fused_ops, "eagle_split_norm_rope_concat_v2", None)
+    if history:
+        # A QKV-only plugin or Python wrapper can still serve current tokens.
+        if not hasattr(packet, "history") or not hasattr(packet, "history_"):
+            return None
+        try:
+            parameters = inspect.signature(op).parameters
+        except (TypeError, ValueError):
+            return None
+        if not {"history_only", "history_bias", "inplace"} <= parameters.keys():
+            return None
+    return op
 
 
 def try_eagle_qkv(

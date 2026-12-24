@@ -15,9 +15,9 @@ pytestmark = [pytest.mark.core_model, pytest.mark.diffusion]
 @pytest.mark.cpu
 def test_history_cpu_falls_back_without_loading_sdk(monkeypatch):
     from vllm_omni.diffusion.models.vidu_s3 import dense_backbone as mini
-    from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_history
+    from vllm_omni.platforms.npu.models import vidu_s3_eagle as eagle
 
-    monkeypatch.setattr(eagle_history, "_load_eagle_history_rope", lambda: pytest.fail("SDK requested on CPU"))
+    monkeypatch.setattr(eagle, "_extended_eagle_v2", lambda **kw: pytest.fail("SDK requested on CPU"))
     key = torch.ones(5, 2, 128, dtype=torch.bfloat16)
     phases = mini.RotaryPhases(torch.ones(5, 64), torch.zeros(5, 64), (32, 48, 48))
     bias = key.new_ones(128)
@@ -82,7 +82,7 @@ def test_only_prepared_video_prefix_is_mutated(monkeypatch):
         x_proj=torch.nn.Identity(),
     )
     monkeypatch.setattr(mini, "qkv_norm_rope", split)
-    monkeypatch.setattr(mini, "try_eagle_history_rope", rotate)
+    monkeypatch.setattr(mini, "try_eagle_v2_history", rotate)
     layer = mini.DenseAttention
     layer.prepare_static_kv_from_raw(attn, conditions, [history], video, 3, buffers=scratch)
     tokens = history.key.flatten(1)
@@ -115,11 +115,12 @@ def test_eagle_history_matches_native(device, tokens, heads, widths, use_bias, i
     pytest.importorskip("torch_npu")
     if not torch.npu.is_available() or "Ascend950" not in torch.npu.get_device_name(0):
         pytest.skip("Requires Ascend 950")
-    sdk = pytest.importorskip("mindiesd.fused_ops")
-    if not hasattr(sdk, "eagle_history_rope"):
-        pytest.skip("MindIE-SD lacks EagleHistoryRope")
-    from vllm_omni.diffusion.models.vidu_s3.kernels.eagle_history import try_eagle_history_rope
-    from vllm_omni.diffusion.models.vidu_s3.kernels.rope import RotaryPhases, apply_rotary
+    pytest.importorskip("mindiesd.fused_ops")
+    from vllm_omni.diffusion.models.vidu_s3.kernels.rope import RotaryPhases, apply_rotary, try_eagle_v2_history
+    from vllm_omni.platforms.npu.models.vidu_s3_eagle import _extended_eagle_v2
+
+    if _extended_eagle_v2(history=True) is None:
+        pytest.skip("Requires Eagle V2 with K-only history support")
 
     rng = torch.Generator().manual_seed(604)
     original = torch.randn(tokens + 2, heads, 128, generator=rng).bfloat16()
@@ -129,8 +130,8 @@ def test_eagle_history_matches_native(device, tokens, heads, widths, use_bias, i
     phases = RotaryPhases(angle.cos().to(device), angle.sin().to(device), widths)
     bias = torch.randn(128, generator=rng).bfloat16().to(device) if use_bias else None
     expected = apply_rotary(key, phases, add_bias=bias)
-    assert try_eagle_history_rope(key[:, ::2], phases) is None
-    actual = try_eagle_history_rope(key, phases, bias=bias, inplace=inplace)
+    assert try_eagle_v2_history(key[:, ::2], phases) is None
+    actual = try_eagle_v2_history(key, phases, bias=bias, inplace=inplace)
     assert actual is not None
     assert (actual.data_ptr() == key.data_ptr()) == inplace
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)

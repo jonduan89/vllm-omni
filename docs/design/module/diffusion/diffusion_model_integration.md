@@ -181,11 +181,16 @@ to check Q, K, V and cached keys with the standard API.
 
 On Ascend 950, realtime Mini and Pro Avatar prepare history once per chunk
 and reuse it across denoising steps. The memory planner reserves the extra
-K/V buffers for each rank's local heads before admission. EagleHistoryRope
-rotates supported video and audio keys. Pro Avatar caches raw keys, so it applies RMSNorm
-and BF16 gain before rotation. Pro Editing caches rotated sink keys and
-normalized rolling keys and skips normalization when rotating rolling keys.
-If EagleHistoryRope is unavailable, Pro can use the optional MindIE-SD
+K/V buffers for each rank's local heads before admission. The same
+`eagle_split_norm_rope_concat_v2` call with `history_only=True` rotates
+video and audio keys of shape `[tokens, local_heads, 128]` and returns K.
+Mini rotates normalized keys, optionally in place in a private buffer.
+Pro Avatar applies RMSNorm and BF16 gain to raw keys before rotation.
+Pro Editing caches rotated sink keys and normalized rolling keys and skips
+normalization when rotating rolling keys.
+
+Older plugins can still accelerate QKV without supporting K-only calls.
+For history, Mini falls back to its rotary implementation and Pro can use the optional MindIE-SD
 entry point `single_stream_pro_rmsnorm_grouped_rope` for history. This
 entry point also handles the last Avatar layer's reference keys. If it is
 missing, the model uses its own rotary implementation.

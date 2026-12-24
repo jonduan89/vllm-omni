@@ -54,7 +54,7 @@ def test_pro_prepares_per_chunk_and_retains_raw_keys(monkeypatch, sink):
 
     m.forward_step = step
     m._avatar_history_phases = lambda f, a, *args: (f, a)
-    monkeypatch.setattr(pro, "try_eagle_history_rope", rotate)
+    monkeypatch.setattr(pro, "try_eagle_v2_history", rotate)
     for tag in (1, 2):
         m.chunk_index = 1 if sink else 2
         x = torch.full((1, 1, 128), tag, dtype=m.dtype)
@@ -124,7 +124,7 @@ def test_avatar_routes_raw_history_once_per_stream(monkeypatch):
         phases(4, video), phases(2, audio), phases(3, video), phases(1, audio), None, torch.empty(0), (), 1
     )
     history = (tensor(3, 2), tensor(3, 3), tensor(1, 4), tensor(1, 5))
-    monkeypatch.setattr(pro, "try_eagle_history_rope", rotate)
+    monkeypatch.setattr(pro, "try_eagle_v2_history", rotate)
     monkeypatch.setattr(pro, "fused_qkv_split_pro_rmsnorm_grouped_rope", split)
     prepared = pro.prepare_avatar_layer(layer, [history], pos.history_video, pos.history_audio)
     result = pro.MoEAttention.avatar(
@@ -151,15 +151,15 @@ def test_avatar_routes_raw_history_once_per_stream(monkeypatch):
     [(33, 8, (32,), False), (158, 32, (32,), False), (19, 33, (32, 48, 48), False), (1032, 32, (32, 48, 48), True)],
 )
 @torch.inference_mode()
-def test_pro_history_matches_native(device, tokens, heads, widths, use_bias, monkeypatch):
+def test_pro_history_matches_native(device, tokens, heads, widths, use_bias):
     pytest.importorskip("torch_npu")
     if not torch.npu.is_available() or "Ascend950" not in torch.npu.get_device_name(0):
         pytest.skip("Requires Ascend 950")
-    sdk = pytest.importorskip("mindiesd.fused_ops")
+    pytest.importorskip("mindiesd.fused_ops")
     from vllm_omni.diffusion.models.vidu_s3 import moe_backbone as pro
-    from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_history
+    from vllm_omni.platforms.npu.models.vidu_s3_eagle import _extended_eagle_v2
 
-    if not hasattr(sdk, "eagle_history_rope") or not eagle_history._supports_pro_history(sdk.eagle_history_rope):
+    if _extended_eagle_v2(history=True) is None:
         pytest.skip("Requires MindIE-SD with Pro history support")
     rng = torch.Generator().manual_seed(604)
     original = torch.randn(tokens + 2, heads, 128, generator=rng).bfloat16()
@@ -172,7 +172,7 @@ def test_pro_history_matches_native(device, tokens, heads, widths, use_bias, mon
     expected = pro.apply_rotary(key, phases, norm_weight=gain, apply_norm=True, norm_bf16_gain=True)
     if bias is not None:
         expected = expected + bias
-    dispatch = eagle_history.try_eagle_history_rope
+    dispatch = pro.try_eagle_v2_history
     assert dispatch(key, phases, norm_weight=gain.float()) is None
     assert dispatch(key, phases, norm_weight=gain, inplace=True) is None
     assert dispatch(key, phases, norm_weight=gain[:64]) is None
@@ -180,16 +180,3 @@ def test_pro_history_matches_native(device, tokens, heads, widths, use_bias, mon
     assert actual is not None and actual.data_ptr() != key.data_ptr()
     torch.testing.assert_close(actual.cpu(), expected.cpu(), rtol=1 / 64, atol=1 / 64)
     assert torch.equal(storage.cpu(), original)
-
-    def mini_only(key, cos, sin, *, bias=None, inplace=False):
-        return key.clone()
-
-    def broken(key, cos, sin, *, bias=None, inplace=False, norm_weight=None):
-        raise TypeError("kernel failed")
-
-    monkeypatch.setattr(eagle_history, "_load_eagle_history_rope", lambda: mini_only)
-    assert dispatch(key, phases, norm_weight=gain) is None
-    assert dispatch(key, phases) is not None
-    monkeypatch.setattr(eagle_history, "_load_eagle_history_rope", lambda: broken)
-    with pytest.raises(TypeError, match="kernel failed"):
-        dispatch(key, phases, norm_weight=gain, bias=bias)

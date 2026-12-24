@@ -191,7 +191,7 @@ For Avatar and Editing over WebSocket, see the
 ## Eagle and W8A8 operators on Ascend 950DT
 
 Use a MindIE-SD build that extends [PR #1195](https://gitcode.com/Ascend/MindIE-SD/pull/1195)
-with Mini key caching, EagleHistoryRope and EagleIndexedGateNormModulateV2.
+with Mini key caching, K-only history mode and EagleIndexedGateNormModulateV2.
 For W8A8 acceleration, install `cannbot-dsl` and a working CANN compiler
 (tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). Workers automatically
 select compatible operators. No Vidu-specific environment settings are
@@ -204,9 +204,9 @@ and dtype may compile a program.
   `[tokens, local_heads, 3, 128]`, normalizes Q and K and applies RoPE.
   Video uses sections of 32, 48 and 48 channels. Audio rotates only the
   first 32 channels. The refiner uses this path for batch size one and
-  keeps FP32 through rotation.
-- **EagleHistoryRope** rotates cached video and audio keys for Mini and Pro
-  Avatar. Mini stores normalized keys. Pro Avatar stores raw keys, so the
+  keeps FP32 through rotation. With `history_only=True`, the same operator
+  rotates cached video and audio keys of shape `[tokens, local_heads, 128]`
+  and returns K. Mini stores normalized keys. Pro Avatar stores raw keys, so the
   operator applies RMSNorm and BF16 gain before rotation. Only video
   receives the identity embedding. Realtime Avatar prepares history once
   per generation chunk and reuses it across denoising steps. The memory

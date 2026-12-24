@@ -25,7 +25,6 @@ from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSe
 from vllm_omni.platforms import current_omni_platform
 
 from .kernels.eagle_gate import EagleGate, prepare_gate_table
-from .kernels.eagle_history import try_eagle_history_rope
 from .kernels.gemm import dense_bucket_splits
 from .kernels.moe_gemm import ExpertRouting, dispatch, expert_tuning_rows
 from .kernels.rope import (
@@ -33,6 +32,7 @@ from .kernels.rope import (
     apply_rotary,
     avatar_history_norm_rope,
     temporal_rotary,
+    try_eagle_v2_history,
     video_rotary,
 )
 from .kernels.shuffle_weighted_sum import shuffle_weighted_sum
@@ -835,8 +835,8 @@ def prepare_avatar_layer(attention, history, video_phases, audio_phases) -> Prep
     hk, hv, hak, hav = (torch.cat(parts) for parts in zip(*history, strict=True))
     identity = attention.r_embed.weight[0].to(hk.dtype)
     vw, aw = attention.k_layernorm.weight, attention.a_k_layernorm.weight
-    video = try_eagle_history_rope(hk, video_phases, norm_weight=vw, bias=identity)
-    audio = try_eagle_history_rope(hak, audio_phases, norm_weight=aw)
+    video = try_eagle_v2_history(hk, video_phases, norm_weight=vw, bias=identity)
+    audio = try_eagle_v2_history(hak, audio_phases, norm_weight=aw)
     if video is None or audio is None:
         video, audio = avatar_history_norm_rope(hk, hak, vw, aw, video_phases, audio_phases, identity)
     return PreparedAvatarLayer(video, hv, audio, hav)

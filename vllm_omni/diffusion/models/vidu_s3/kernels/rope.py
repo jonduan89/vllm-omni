@@ -485,6 +485,75 @@ def qkv_norm_rope(
     return q, k, v.contiguous() if write else v, history
 
 
+def try_eagle_v2_history(
+    key: Tensor,
+    phases: RotaryPhases,
+    *,
+    bias: Tensor | None = None,
+    inplace: bool = False,
+    norm_weight: Tensor | None = None,
+) -> Tensor | None:
+    """Rotate normalized Mini keys or apply Pro RMSNorm and BF16 gain to raw keys first.
+
+    Video uses three sections and optional identity bias after BF16 rounding.
+    Audio rotates only the first 32 channels of each normalized head.
+    """
+    if (
+        key.device.type != "npu"
+        or key.ndim != 3
+        or key.shape[2] != 128
+        or not 1 <= key.shape[1] <= 128
+        or not 0 < key.numel() <= 2**31 - 1
+        or key.dtype != torch.bfloat16
+        or not key.is_contiguous()
+        or phases.widths not in ((32, 48, 48), (32,))
+    ):
+        return None
+    shape = (key.shape[0], sum(phases.widths) // 2)
+    if any(
+        t.shape != shape or t.device != key.device or t.dtype != torch.float32 or not t.is_contiguous()
+        for t in (phases.cos, phases.sin)
+    ):
+        return None
+    if (bias is not None and phases.widths == (32,)) or (norm_weight is not None and inplace):
+        return None
+    for vector in (bias, norm_weight):
+        if vector is not None and (
+            vector.shape != (128,)
+            or vector.device != key.device
+            or vector.dtype != torch.bfloat16
+            or not vector.is_contiguous()
+        ):
+            return None
+
+    from vllm_omni.platforms.npu import is_a5
+    from vllm_omni.platforms.npu.models.vidu_s3_eagle import _extended_eagle_v2
+
+    if not is_a5(key.device):
+        return None
+    op = _extended_eagle_v2(history=True)
+    if op is None:
+        return None
+    pro = norm_weight is not None
+    return op(
+        key,
+        None,
+        norm_weight,
+        phases.cos,
+        phases.sin,
+        split_sizes=None,
+        norm_type=3 if pro else 0,
+        rope_mode=1,
+        rotary_dim=list(phases.widths),
+        epsilon=1e-6,
+        output_bnsd=False,
+        norm_bf16_gain=pro,
+        history_only=True,
+        history_bias=bias,
+        inplace=inplace,
+    )
+
+
 def avatar_history_norm_rope(
     video: Tensor,
     audio: Tensor,

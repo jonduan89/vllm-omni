@@ -34,8 +34,74 @@ def test_requires_extended_sdk_and_matching_plugin(monkeypatch):
     assert load() is None
     args.append(SimpleNamespace(name="rope_sections"))
     assert load() is wrapper
+    # A QKV-only SDK must still work without exposing history to a mismatched plugin.
+    assert load(history=True) is None
+
+    def extended(*, history_only=False, history_bias=None, inplace=False):
+        pass
+
+    ops.eagle_split_norm_rope_concat_v2 = extended
+    packet = native.eagle_split_norm_rope_concat_v2
+    packet.history = Mock()
+    assert load(history=True) is None
+    packet.history_ = Mock()
+    assert load(history=True) is extended
+    ops.eagle_split_norm_rope_concat_v2 = wrapper
+    assert load(history=True) is None
     ops.EAGLE_QKV_V2_SUPPORTS_MINI_CACHE = False
     assert load() is None
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize("widths", [(32,), (32, 48, 48)])
+@pytest.mark.parametrize("pro,inplace", [(False, False), (False, True), (True, False)])
+def test_history_dispatch(monkeypatch, widths, pro, inplace):
+    from vllm_omni.diffusion.models.vidu_s3.kernels.rope import RotaryPhases, try_eagle_v2_history
+    from vllm_omni.platforms import npu
+    from vllm_omni.platforms.npu.models import vidu_s3_eagle as eagle
+
+    device = SimpleNamespace(type="npu")
+
+    def tensor(*shape, dtype=torch.bfloat16):
+        x = torch.empty(shape, dtype=dtype)
+        return SimpleNamespace(
+            device=device, shape=x.shape, ndim=x.ndim, dtype=dtype, numel=x.numel, is_contiguous=x.is_contiguous
+        )
+
+    key = tensor(17, 8, 128)
+    gain = tensor(128) if pro else None
+    bias = tensor(128) if len(widths) > 1 else None
+    cos, sin = (tensor(17, sum(widths) // 2, dtype=torch.float32) for _ in range(2))
+    phases = RotaryPhases(cos, sin, widths)
+    kwargs = dict(norm_weight=gain, bias=bias, inplace=inplace)
+    monkeypatch.setattr(npu, "is_a5", lambda _: True)
+    loader = Mock(return_value=None)
+    monkeypatch.setattr(eagle, "_extended_eagle_v2", loader)
+    assert try_eagle_v2_history(key, phases, **kwargs) is None
+    loader.assert_called_once_with(history=True)
+    op = Mock()
+    loader.return_value = op
+    assert try_eagle_v2_history(key, phases, **kwargs) is op.return_value
+    op.assert_called_once_with(
+        key,
+        None,
+        gain,
+        cos,
+        sin,
+        split_sizes=None,
+        norm_type=3 if pro else 0,
+        rope_mode=1,
+        rotary_dim=list(widths),
+        epsilon=1e-6,
+        output_bnsd=False,
+        norm_bf16_gain=pro,
+        history_only=True,
+        history_bias=bias,
+        inplace=inplace,
+    )
+    op.side_effect = TypeError("kernel failed")
+    with pytest.raises(TypeError, match="kernel failed"):
+        try_eagle_v2_history(key, phases, **kwargs)
 
 
 @pytest.mark.cpu

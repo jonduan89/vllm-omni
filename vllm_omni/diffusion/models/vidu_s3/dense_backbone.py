@@ -19,8 +19,7 @@ from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSe
 from vllm_omni.platforms import current_omni_platform
 
 from .kernels.eagle_gate import EagleGate, prepare_gate_table
-from .kernels.eagle_history import try_eagle_history_rope
-from .kernels.rope import RotaryPhases, apply_rotary, qkv_norm_rope, temporal_rotary, video_rotary
+from .kernels.rope import RotaryPhases, apply_rotary, qkv_norm_rope, temporal_rotary, try_eagle_v2_history, video_rotary
 from .kv_history import BODY_AUDIO, BODY_FRAMES, CACHE_FRAME_LIMITS, HEAD_AUDIO, ViduS3PagedHistory
 from .layers import (
     AdaLN,
@@ -946,7 +945,7 @@ def apply_history_rotary(
     key: Tensor, phases: RotaryPhases, *, add_bias: Tensor | None = None, inplace: bool = False
 ) -> Tensor:
     """Only the private static prefix may be overwritten. Mini stores pre-normalized keys."""
-    rotated = try_eagle_history_rope(key, phases, bias=add_bias, inplace=inplace)
+    rotated = try_eagle_v2_history(key, phases, bias=add_bias, inplace=inplace)
     if rotated is not None:
         return rotated
     return apply_rotary(key, phases, add_bias=add_bias, out=key if inplace else None)
