@@ -407,6 +407,15 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
         self.stage_residency = cfg.get("stage_residency", "auto")
         if od_config.step_execution and self.stage_residency not in ("auto", "resident", "cpu_offload"):
             raise ValueError("Vidu S3 realtime stage_residency must be auto, resident or cpu_offload")
+        # Freeze the choice before AR admission so the worker and the memory planner
+        # always agree, even if the environment changes between requests.
+        self.npu_static_kv = (
+            od_config.step_execution
+            and self.device.type == "npu"
+            and self.task == "avatar"
+            and self.variant in ("mini", "pro")
+            and os.getenv("VLLM_OMNI_VIDU_STATIC_KV") == "1"
+        )
         self.avatar_cuda_graph = cfg.get("avatar_cuda_graph", False)
         if type(self.avatar_cuda_graph) is not bool:
             raise ValueError("model_config.avatar_cuda_graph must be a boolean")
@@ -676,6 +685,8 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             ):
                 backbone.use_int8_expert_weights()
                 current_omni_platform.empty_cache()
+            if getattr(self, "npu_static_kv", False):
+                backbone.npu_static_kv = True
             return backbone
         from .dense_backbone import ViduS3DenseBackbone
 
@@ -700,6 +711,8 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             backbone.enable_sm90_int8()
         if getattr(self, "avatar_cuda_graph", False):
             backbone.enable_avatar_graph()
+        elif getattr(self, "npu_static_kv", False):
+            backbone.npu_static_kv = True
         return backbone
 
     def load_refiner(self) -> nn.Module:
@@ -796,16 +809,23 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
         static_tokens = MAX_TEXT_TOKENS + (0 if avatar else 2 * self.ar_grid_tokens)
         condition_bytes = 4 * layers * heads * head_size * static_tokens
         media_bytes = self.ar_grid_tokens * (2 * 1024**2 + 4 * 48 * ((MAX_REALTIME_FRAMES + 3) // 4))
-        graph_kv_bytes = 0
+        avatar_kv_bytes = 0
         if getattr(self, "avatar_cuda_graph", False):
             static_kv_tokens = (limit + frames) * self.ar_grid_tokens + BODY_AUDIO + MAX_TEXT_TOKENS
             cond_kv_tokens = HEAD_AUDIO + segments * BODY_AUDIO + MAX_TEXT_TOKENS
-            graph_kv_bytes = (
+            avatar_kv_bytes = (
                 4 * layers * heads * head_size * (static_kv_tokens + cond_kv_tokens) + AVATAR_GRAPH_POOL_BYTES
             )
-        elif avatar and self.variant == "mini" and self.device.type == "musa":
+        elif self.npu_static_kv and self.variant == "pro":
+            # One rotated BF16 K and one concatenated V per retained video/audio
+            # token and local head. Current tokens are still built by each forward.
+            avatar_kv_bytes = 4 * layers * heads * head_size * retained
+        elif self.npu_static_kv or (avatar and self.variant == "mini" and self.device.type == "musa"):
+            # Decode retains a separate K/V pair per layer alongside the paged
+            # history and staging. The realtime avatar portrait goes to the refiner.
+            # Two BF16 tensors, sized for local heads and the largest accepted canvas.
             static_kv_tokens = (limit + frames) * self.ar_grid_tokens + BODY_AUDIO + MAX_TEXT_TOKENS
-            graph_kv_bytes = 4 * layers * heads * head_size * static_kv_tokens
+            avatar_kv_bytes = 4 * layers * heads * head_size * static_kv_tokens
         refiner_graph_bytes = REFINER_GRAPH_POOL_BYTES if getattr(self, "refiner_cuda_graph", False) else 0
         return ARDiffusionKVCacheSpec(
             num_layers=layers,
@@ -818,7 +838,7 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             kv_branches=(ARDiffusionKVBranchSpec(AR_KV_BRANCH, 0),),
             session_capacity=1,
             model_owned_state_bytes_per_session=(
-                condition_bytes + media_bytes + self._offloaded_stage_bytes + graph_kv_bytes + refiner_graph_bytes
+                condition_bytes + media_bytes + self._offloaded_stage_bytes + avatar_kv_bytes + refiner_graph_bytes
             ),
             segmented=ARDiffusionSegmentedKVSpec(
                 block_size=128,

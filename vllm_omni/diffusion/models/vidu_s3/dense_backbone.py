@@ -18,6 +18,7 @@ from vllm_omni.diffusion.cuda_graph import GraphedForward
 from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSegmentedKVState
 from vllm_omni.platforms import current_omni_platform
 
+from .kernels.eagle_history import try_eagle_history_rope
 from .kernels.rope import RotaryPhases, apply_rotary, qkv_norm_rope, temporal_rotary, video_rotary
 from .kv_history import BODY_AUDIO, BODY_FRAMES, CACHE_FRAME_LIMITS, HEAD_AUDIO, ViduS3PagedHistory
 from .layers import (
@@ -52,6 +53,7 @@ class ViduS3DenseBackbone(nn.Module):
 
     ALLOWED_GEMM_BACKENDS = frozenset({"int8", "bf16"})
     DEFAULT_GEMM_BACKEND = "int8"
+    npu_static_kv: bool = False
     avatar_graph: GraphedForward | None = None
     avatar_cond_graph: GraphedForward | None = None
     _active_prepared_kv: tuple[PreparedAvatarKV, ...] | None = None
@@ -377,7 +379,9 @@ class ViduS3DenseBackbone(nn.Module):
 
         prepared_kv: tuple[PreparedAvatarKV, ...] | None = None
         kv_sig: tuple[int, int, int, int, int] | None = None
-        if self.avatar_graph is not None or (not prefill and self.device.type == "musa"):
+        # Rebuild each layer's prefix and suffix once per chunk. Only the current
+        # video slots change across steps, including the clean sink evaluation.
+        if self.avatar_graph is not None or (not prefill and (self.npu_static_kv or self.device.type == "musa")):
             video_history = tuple([part.video[i] for part in cache] for i in range(len(self.vidu_blocks)))
             curr_tokens = frames * height * width
             max_hist_frames = 1 + (self.sink_chunks + self.window_chunks - 1) * BODY_FRAMES
@@ -678,6 +682,10 @@ class ViduS3DenseBackbone(nn.Module):
         if cached_bufs is None or cached_cap < cap_needed or cached_shape != head_shape:
             if self.avatar_graph is not None and cached_bufs is not None:
                 self.avatar_graph.clear()
+            if self.npu_static_kv:
+                # A larger canvas or prompt must not transiently hold two full stacks.
+                self._avatar_static_kv_bufs = None
+                del cached_bufs
             cached_bufs = tuple(
                 (
                     ref_t.new_empty((cap_needed, ref_t.shape[1], ref_t.shape[2])),
@@ -826,6 +834,10 @@ class ViduS3DenseBackbone(nn.Module):
         self.caption_kv: tuple[KV, ...] = ()
         self._avatar_cond_cap_ref = None
         self._active_prepared_kv = None
+        if self.npu_static_kv:
+            # These tensors are session-owned and are not nn.Module buffers.
+            self._avatar_static_kv_bufs = None
+            self._avatar_static_kv_cap = 0
 
     def prepare_caption(
         self,
@@ -915,6 +927,16 @@ def history_parts(history: list[KV], pos: EditingPositions) -> tuple[list[Tensor
         keys.append(apply_rotary(torch.cat([kv.key for kv in window]), pos.window_video))
         values.append(torch.cat([kv.value for kv in window]))
     return keys, values
+
+
+def apply_history_rotary(
+    key: Tensor, phases: RotaryPhases, *, add_bias: Tensor | None = None, inplace: bool = False
+) -> Tensor:
+    """Only the private static prefix may be overwritten. Mini stores pre-normalized keys."""
+    rotated = try_eagle_history_rope(key, phases, bias=add_bias, inplace=inplace)
+    if rotated is not None:
+        return rotated
+    return apply_rotary(key, phases, add_bias=add_bias, out=key if inplace else None)
 
 
 class DenseAttention(nn.Module):
@@ -1012,7 +1034,7 @@ class DenseAttention(nn.Module):
         keys, values = [ak, ck], [av, cv]
         if history:
             hk, hv = (torch.cat(parts) for parts in zip(*history))
-            keys.insert(0, apply_rotary(hk, history_rope))
+            keys.insert(0, apply_history_rotary(hk, history_rope))
             values.insert(0, hv)
         out = self.attend(aq[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
         audio_out = self.a_proj(gather_heads(out, self.cp_group).flatten(1))
@@ -1052,7 +1074,7 @@ class DenseAttention(nn.Module):
         aqkv = self.a_qkv(audio).unflatten(-1, shape)[:, band]
         aq, ak, av, ak_raw = qkv_norm_rope(aqkv, self.a_q_layernorm, self.a_k_layernorm, audio_rope)
         if hk.shape[0] > 0:
-            keys = torch.cat((apply_rotary(hk, history_rope), ak, ck))
+            keys = torch.cat((apply_history_rotary(hk, history_rope), ak, ck))
             values = torch.cat((hv, av, cv))
         else:
             keys = torch.cat((ak, ck))
@@ -1088,7 +1110,7 @@ class DenseAttention(nn.Module):
         if hist_len:
             hist_k = key_buf.narrow(0, hist_start, hist_len)
             bias = None if self.r_embed is None else self.r_embed.weight[0]
-            apply_rotary(hist_k, history_rope, out=hist_k, add_bias=bias)
+            apply_history_rotary(hist_k, history_rope, add_bias=bias, inplace=True)
         prefix_len = pos
         pos += current_len
         for sk, sv in (
@@ -1135,7 +1157,7 @@ class DenseAttention(nn.Module):
             values.append(conditions.reference.value)
         if history:
             hk, hv = (torch.cat(parts) for parts in zip(*history))
-            hk = apply_rotary(hk, history_rope, add_bias=identity)
+            hk = apply_history_rotary(hk, history_rope, add_bias=identity)
             keys.append(hk)
             values.append(hv)
         keys.extend((k, conditions.audio.key, conditions.caption.key))

@@ -1753,6 +1753,8 @@ def test_avatar_attention_replicated_audio_and_static_kv_match_dynamic(tmp_path,
         "vllm_omni.diffusion.models.vidu_s3.dense_backbone.apply_rotary",
         _cpu_apply_rotary,
     )
+    # qkv_norm_rope resolves the same operation from its defining module.
+    monkeypatch.setattr("vllm_omni.diffusion.models.vidu_s3.kernels.rope.apply_rotary", _cpu_apply_rotary)
     _cached_get_backend_cls.cache_clear()
     od_config = OmniDiffusionConfig(
         model=str(tmp_path),
@@ -1847,6 +1849,102 @@ def test_avatar_attention_replicated_audio_and_static_kv_match_dynamic(tmp_path,
     assert gathered_calls == [(2, 1, 16)]
     assert short_out.shape == short_audio.shape
     assert short_cond.audio.key.shape == (2, 1, 16)
+
+
+@pytest.mark.parametrize("cp", [1, 4])
+def test_avatar_npu_static_kv_budget(tmp_path, monkeypatch, cp):
+    from vllm_omni.diffusion.models.vidu_s3 import dense_backbone
+
+    # Simulate an NPU process without requiring a device for the planner.
+    config = _config_for(tmp_path, "avatar-mini")
+    config.model_config["text_encoder_device"] = "cpu"
+    config.model_config["ar_diffusion_max_grid_tokens"] = 1152
+    config.step_execution = config.streaming_output = True
+    config.engine_backend = pipeline_vidu_s3.AR_ENGINE
+    device = SimpleNamespace(type="npu")
+    monkeypatch.setattr(pipeline_vidu_s3, "get_local_device", lambda: device)
+    monkeypatch.setattr(pipeline_vidu_s3, "get_sp_group", lambda: SimpleNamespace(world_size=1))
+    monkeypatch.setattr(
+        pipeline_vidu_s3,
+        "resolve_checkpoint",
+        lambda *_: ({"num_attention_heads": 32, "hidden_size": 4096, "num_layers": 24}, None),
+    )
+    monkeypatch.setattr(dense_backbone, "ViduS3DenseBackbone", lambda **kw: SimpleNamespace(npu_static_kv=False))
+    monkeypatch.delenv("VLLM_OMNI_VIDU_STATIC_KV", raising=False)
+    off = ViduS3Pipeline(od_config=config)
+    monkeypatch.setenv("VLLM_OMNI_VIDU_STATIC_KV", "1")
+    on = ViduS3Pipeline(od_config=config)
+    monkeypatch.setenv("VLLM_OMNI_VIDU_STATIC_KV", "0")
+    assert not off.load_backbone().npu_static_kv
+    assert on.load_backbone().npu_static_kv
+    # Simulate sharded heads after construction without setting up distributed workers.
+    config.parallel_config.ulysses_degree = cp
+    before = off.ar_diffusion_kv_cache_spec()
+    after = on.ar_diffusion_kv_cache_spec()
+    assert before.segmented == after.segmented
+    delta = after.model_owned_state_bytes_per_session - before.model_owned_state_bytes_per_session
+    tokens = (19 + 3) * 1152 + 25 + 4096
+    assert delta == 2 * 2 * 24 * (32 // cp) * 128 * tokens
+
+
+def test_pro_static_history_uses_local_heads(tmp_path, monkeypatch):
+    config = _config_for(tmp_path, "avatar-pro", DiffusionParallelConfig(tensor_parallel_size=4))
+    config.step_execution = config.streaming_output = True
+    config.engine_backend = pipeline_vidu_s3.AR_ENGINE
+    config.model_config["ar_diffusion_max_grid_tokens"] = 1152
+    monkeypatch.setattr(pipeline_vidu_s3, "get_local_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(
+        pipeline_vidu_s3,
+        "resolve_checkpoint",
+        lambda *_: ({"num_attention_heads": 32, "hidden_size": 4096, "num_layers": 29}, None),
+    )
+    monkeypatch.delenv("VLLM_OMNI_VIDU_STATIC_KV", raising=False)
+    off = ViduS3Pipeline(od_config=config)
+    on = ViduS3Pipeline(od_config=config)
+    # Exercise the per-TP memory calculation even on CPU-only CI.
+    on.npu_static_kv = True
+    before, after = off.ar_diffusion_kv_cache_spec(), on.ar_diffusion_kv_cache_spec()
+    assert before.segmented == after.segmented
+    delta = after.model_owned_state_bytes_per_session - before.model_owned_state_bytes_per_session
+    assert delta == 4 * 29 * 8 * 128 * (19 * 1152 + 8 + 6 * 25)
+
+
+def test_avatar_static_kv_rebuild_and_release(monkeypatch):
+    from vllm_omni.diffusion.models.vidu_s3 import dense_backbone as mini
+
+    model = mini.ViduS3DenseBackbone.__new__(mini.ViduS3DenseBackbone)
+    torch.nn.Module.__init__(model)
+    model.npu_static_kv = True
+    attention = SimpleNamespace(r_embed=None)
+    attention.prepare_static_kv_from_raw = mini.DenseAttention.prepare_static_kv_from_raw.__get__(attention)
+    model.vidu_blocks = [SimpleNamespace(self_attention=attention)]
+
+    def rotate(x, phase, *, out, add_bias):
+        return out.copy_(x + phase)
+
+    def pair(*rows):
+        k = torch.tensor(rows, dtype=torch.bfloat16).view(-1, 1, 1)
+        return mini.KV(k, -k)
+
+    monkeypatch.setattr(mini, "apply_rotary", rotate)
+    phase = torch.arange(3).view(-1, 1, 1)
+    cond = mini.Conditions(None, pair(40), pair(50))
+    previous = None
+    for start in (2, 3):
+        history = [pair(1), pair(start, start + 1)]
+        (kv,), _ = model._prepare_reusable_avatar_kv([cond], [history], phase, 2, min_capacity=8)
+        if previous is not None:
+            assert kv.key.data_ptr() == previous
+        previous = kv.key.data_ptr()
+        # Same window length, different retained frames. Rephase from the original keys.
+        for step in (3, 2, 1):
+            kv.key.narrow(0, kv.current_start, kv.current_len).fill_(step)
+            kv.value.narrow(0, kv.current_start, kv.current_len).fill_(-step)
+            assert kv.key.flatten().tolist() == [1, start + 1, start + 3, step, step, 40, 50]
+            assert kv.value.flatten().tolist() == [-1, -start, -start - 1, -step, -step, -40, -50]
+            assert history[1].key.flatten().tolist() == [start, start + 1]
+    model.reset()
+    assert model._avatar_static_kv_bufs is None and model._avatar_static_kv_cap == 0
 
 
 def test_avatar_cuda_graph_pipeline_flags(tmp_path, monkeypatch):
