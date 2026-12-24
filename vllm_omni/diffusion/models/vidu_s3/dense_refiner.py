@@ -18,6 +18,7 @@ from vllm_omni.diffusion.attention.layer import Attention
 from vllm_omni.diffusion.cuda_graph import GraphedForward
 from vllm_omni.platforms import current_omni_platform
 
+from .kernels.eagle_gate import EagleGate, prepare_gate_table
 from .kernels.rope import (
     RotaryPhases,
     apply_rotary,
@@ -307,9 +308,15 @@ class ViduS3DenseRefiner(nn.Module):
         audio_rope: RotaryPhases | None,
     ) -> Tensor:
         """Run all refiner transformer blocks followed by the final projection."""
+        video_gate = EagleGate.for_stream(video, "refiner", selector)
+        audio_gate = EagleGate.for_stream(audio, "refiner") if audio is not None else None
         for block in self.vidu_blocks:
-            video, audio = block(video, audio, selector, video_rope, audio_rope)
-        return self.final_layer(video, selector)
+            video, audio = block(
+                video, audio, selector, video_rope, audio_rope, video_gate=video_gate, audio_gate=audio_gate
+            )
+        if audio_gate is not None:
+            audio_gate.finish(audio)
+        return self.final_layer(video, selector, video_gate=video_gate)
 
     def forward_with_positions(self, state: Tensor, audio_ref: Tensor | None, positions: Positions) -> Tensor:
         batch, _, frames, height, width = state.shape
@@ -600,6 +607,8 @@ class RefinerBlock(nn.Module):
         values[:, 0].add_(1)
         values[:, 2].add_(1)
         self.register_buffer("x_modulation", values, persistent=False)
+        # Keep each [steps, hidden] table contiguous for indexed gate loads.
+        prepare_gate_table(self, "gate_x", values.transpose(0, 1))
         if self.a_adamod is not None:
             values = torch.cat(self.a_adamod(embeddings[0]), dim=0).float()
             values[0].add_(1)
@@ -607,26 +616,51 @@ class RefinerBlock(nn.Module):
             self.register_buffer("a_modulation", values, persistent=False)
         self.x_adamod = self.a_adamod = None
 
-    def forward(self, video, audio, selector: Tensor | int, video_rope, audio_rope):
-        xs, xg, xms, xmg = self.x_modulation.unbind(1)
+    def forward(
+        self,
+        video,
+        audio,
+        selector: Tensor | int,
+        video_rope,
+        audio_rope,
+        *,
+        video_gate: EagleGate | None = None,
+        audio_gate: EagleGate | None = None,
+    ):
+        if video_gate is not None and hasattr(self, "gate_x"):
+            xs, xg, xms, xmg = self.gate_x.unbind(0)
+        else:
+            xs, xg, xms, xmg = self.x_modulation.unbind(1)
         if isinstance(selector, int):
             xs, xg, xms, xmg = xs[selector], xg[selector], xms[selector], xmg[selector]
             selector = None
-        video_input = refiner_affine(video, xs, selector=selector)
+        if video_gate is None:
+            video_input = refiner_affine(video, xs, selector=selector)
+        else:
+            video, video_input = video_gate.enter(video, xs)
         audio_input = None
         if audio is not None:
             audio_attn_scale, ag, ams, amg = self.a_modulation.unbind(0)
-            audio_input = refiner_affine(audio, audio_attn_scale)
+            if audio_gate is None:
+                audio_input = refiner_affine(audio, audio_attn_scale)
+            else:
+                audio, audio_input = audio_gate.enter(audio, audio_attn_scale)
         vx, ax = self.self_attention(video_input, audio_input, video_rope, audio_rope)
-        video = refiner_affine(vx, xg, video, selector=selector)
-        video_input = refiner_affine(video, xms, selector=selector)
-        video_update = self.x_mlp(video_input)
-        video = refiner_affine(video_update, xmg, video, selector=selector)
+        if video_gate is None:
+            video = refiner_affine(vx, xg, video, selector=selector)
+            video_input = refiner_affine(video, xms, selector=selector)
+            video_update = self.x_mlp(video_input)
+            video = refiner_affine(video_update, xmg, video, selector=selector)
+        else:
+            video = video_gate.mlp(video, vx, xg, xms, xmg, self.x_mlp)
         if audio is not None:
-            audio = refiner_affine(ax, ag, audio)
-            audio_input = refiner_affine(audio, ams)
-            audio_update = self.a_mlp(audio_input)
-            audio = refiner_affine(audio_update, amg, audio)
+            if audio_gate is None:
+                audio = refiner_affine(ax, ag, audio)
+                audio_input = refiner_affine(audio, ams)
+                audio_update = self.a_mlp(audio_input)
+                audio = refiner_affine(audio_update, amg, audio)
+            else:
+                audio = audio_gate.mlp(audio, ax, ag, ams, amg, self.a_mlp)
         return video, audio
 
 
@@ -645,7 +679,11 @@ class FinalLayer(nn.Module):
         )
         self.adaln_modulation = None
 
-    def forward(self, video: Tensor, selector: Tensor | int) -> Tensor:
+    def forward(self, video: Tensor, selector: Tensor | int, *, video_gate: EagleGate | None = None) -> Tensor:
+        if video_gate is not None:
+            scale = self.scale[selector] if isinstance(selector, int) else self.scale
+            _, hidden = video_gate.enter(video, scale)
+            return self.linear(hidden)
         if isinstance(selector, int):
             return self.linear(refiner_affine(video, self.scale[selector]))
         return self.linear(refiner_affine(video, self.scale, selector=selector))

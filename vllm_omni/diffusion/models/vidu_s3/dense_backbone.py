@@ -18,6 +18,7 @@ from vllm_omni.diffusion.cuda_graph import GraphedForward
 from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSegmentedKVState
 from vllm_omni.platforms import current_omni_platform
 
+from .kernels.eagle_gate import EagleGate, prepare_gate_table
 from .kernels.eagle_history import try_eagle_history_rope
 from .kernels.rope import RotaryPhases, apply_rotary, qkv_norm_rope, temporal_rotary, video_rotary
 from .kv_history import BODY_AUDIO, BODY_FRAMES, CACHE_FRAME_LIMITS, HEAD_AUDIO, ViduS3PagedHistory
@@ -360,6 +361,7 @@ class ViduS3DenseBackbone(nn.Module):
             audio_tokens = self.a_embed(audio)
             reference_tokens = self.patch_embed(split_sequence(torch.cat(refs), self.cp_group)) if refs else None
             conditions, new_audio = [], []
+            audio_gate = EagleGate.for_stream(audio_tokens, "mini")
             for i, block in enumerate(self.vidu_blocks):
                 caption_tokens, audio_tokens, reference_tokens, condition, raw_audio = block(
                     block.prepare_conditions,
@@ -373,9 +375,12 @@ class ViduS3DenseBackbone(nn.Module):
                     reference_ids,
                     caption_counts,
                     caption_kv=caption_kv[i] if caption_kv else None,
+                    audio_gate=audio_gate,
                 )
                 conditions.append(condition)
                 new_audio.append(raw_audio)
+            if audio_gate is not None:
+                audio_tokens = audio_gate.finish(audio_tokens)
 
         prepared_kv: tuple[PreparedAvatarKV, ...] | None = None
         kv_sig: tuple[int, int, int, int, int] | None = None
@@ -638,6 +643,7 @@ class ViduS3DenseBackbone(nn.Module):
         """Run all blocks' audio conditioning against static history and caption buffers."""
         hist_k, hist_v, cap_k, cap_v = self._avatar_cond_static_bufs
         audio_tokens = self.a_embed(audio)
+        audio_gate = EagleGate.for_stream(audio_tokens, "mini")
         audio_ks, audio_vs, raw_ks = [], [], []
         for i, block in enumerate(self.vidu_blocks):
             audio_tokens, ak, av, raw_k = block(
@@ -649,10 +655,13 @@ class ViduS3DenseBackbone(nn.Module):
                 hist_v[i].narrow(0, 0, hist_len),
                 audio_rope,
                 audio_history_rope,
+                audio_gate=audio_gate,
             )
             audio_ks.append(ak)
             audio_vs.append(av)
             raw_ks.append(raw_k)
+        if audio_gate is not None:
+            audio_gate.finish(audio_tokens)
         return torch.stack(audio_ks), torch.stack(audio_vs), torch.stack(raw_ks)
 
     def _prepare_reusable_avatar_kv(
@@ -730,6 +739,7 @@ class ViduS3DenseBackbone(nn.Module):
         write: bool,
     ) -> tuple[Tensor, list[KV]]:
         video = self.patch_embed(video)
+        video_gate = EagleGate.for_stream(video, "mini")
         saved = []
         for block, static_kv in zip(self.vidu_blocks, prepared_kv, strict=True):
             video, kv = block(
@@ -742,10 +752,11 @@ class ViduS3DenseBackbone(nn.Module):
                 None,
                 prepared_kv=static_kv,
                 write=write,
+                video_gate=video_gate,
             )
             if write:
                 saved.append(kv)
-        return self.final_layer(video, step), saved
+        return self.final_layer(video, step, video_gate=video_gate), saved
 
     def forward(
         self,
@@ -759,6 +770,7 @@ class ViduS3DenseBackbone(nn.Module):
         write: bool,
     ):
         video = self.patch_embed(video)
+        video_gate = EagleGate.for_stream(video, "mini")
         saved = []
         for i, (block, condition) in enumerate(zip(self.vidu_blocks, conditions)):
             video, kv = block(
@@ -769,10 +781,11 @@ class ViduS3DenseBackbone(nn.Module):
                 [part.video[i] for part in cache],
                 video_rope,
                 history_rope,
+                video_gate=video_gate,
             )
             if write:
                 saved.append(kv)
-        return self.final_layer(video, step), saved
+        return self.final_layer(video, step, video_gate=video_gate), saved
 
     def editing_step(self, video, source, step, pos, cache, *, cache_sink, write, source_kv=None):
         """Run one denoising step; *source_kv* holds each block's source keys and values once known."""
@@ -1298,6 +1311,8 @@ class DenseBlock(ViduS3BackboneBlock):
                 torch.cat(self.a_adamod(embeddings[0]), dim=0),
                 persistent=False,
             )
+            prepare_gate_table(self, "gate_x", self.x_modulation)
+            prepare_gate_table(self, "gate_a", self.a_modulation)
             self.a_adamod = None
         self.register_buffer(
             "c_modulation",
@@ -1318,6 +1333,8 @@ class DenseBlock(ViduS3BackboneBlock):
         reference_ids,
         caption_counts,
         caption_kv: KV | None = None,
+        *,
+        audio_gate: EagleGate | None = None,
     ):
         """Advance the caption, audio and reference streams by one block.
 
@@ -1326,14 +1343,19 @@ class DenseBlock(ViduS3BackboneBlock):
         ``caption`` is returned as it came.
         """
         cs, cg, cms, cmg = self.c_modulation.unbind(0)
-        audio_attn_scale, ag, ams, amg = self.a_modulation.unbind(0)
+        table = self.a_modulation if audio_gate is None else getattr(self, "gate_a", self.a_modulation)
+        audio_attn_scale, ag, ams, amg = table.unbind(0)
+        if audio_gate is None:
+            audio_input = self.modulate(audio, audio_attn_scale)
+        else:
+            audio, audio_input = audio_gate.enter(audio, audio_attn_scale)
         reference_input = None
         if reference is not None:
             rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
             reference_input = self.modulate(reference, rs)
         cx, ax, rx, conditions, raw_audio = self.self_attention.prepare_conditions(
             None if caption_kv is not None else self.modulate(caption, cs),
-            self.modulate(audio, audio_attn_scale),
+            audio_input,
             reference_input,
             history,
             audio_rope,
@@ -1346,8 +1368,11 @@ class DenseBlock(ViduS3BackboneBlock):
         if self.c_mlp is not None and caption_kv is None:
             caption = self.modulate(cx, cg, caption)
             caption = self.modulate(self.c_mlp(self.modulate(caption, cms)), cmg, caption)
-        audio = self.modulate(ax, ag, audio)
-        audio = self.modulate(self.a_mlp(self.modulate(audio, ams)), amg, audio)
+        if audio_gate is None:
+            audio = self.modulate(ax, ag, audio)
+            audio = self.modulate(self.a_mlp(self.modulate(audio, ams)), amg, audio)
+        else:
+            audio = audio_gate.mlp(audio, ax, ag, ams, amg, self.a_mlp)
         if reference is not None:
             reference = self.modulate(rx, rg, reference)
             reference = self.modulate(self.x_mlp(self.modulate(reference, rms)), rmg, reference)
@@ -1362,11 +1387,18 @@ class DenseBlock(ViduS3BackboneBlock):
         hv: Tensor,
         audio_rope: RotaryPhases,
         history_rope: RotaryPhases,
+        *,
+        audio_gate: EagleGate | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Advance the replicated audio stream by one block against static caption and history KV."""
-        audio_attn_scale, ag, ams, amg = self.a_modulation.unbind(0)
+        table = self.a_modulation if audio_gate is None else getattr(self, "gate_a", self.a_modulation)
+        audio_attn_scale, ag, ams, amg = table.unbind(0)
+        if audio_gate is None:
+            audio_input = self.modulate(audio, audio_attn_scale)
+        else:
+            audio, audio_input = audio_gate.enter(audio, audio_attn_scale)
         ax, ak, av, raw_k = self.self_attention.prepare_audio_conditions(
-            self.modulate(audio, audio_attn_scale),
+            audio_input,
             ck,
             cv,
             hk,
@@ -1374,8 +1406,11 @@ class DenseBlock(ViduS3BackboneBlock):
             audio_rope,
             history_rope,
         )
-        audio = self.modulate(ax, ag, audio)
-        audio = self.modulate(self.a_mlp(self.modulate(audio, ams)), amg, audio)
+        if audio_gate is None:
+            audio = self.modulate(ax, ag, audio)
+            audio = self.modulate(self.a_mlp(self.modulate(audio, ams)), amg, audio)
+        else:
+            audio = audio_gate.mlp(audio, ax, ag, ams, amg, self.a_mlp)
         return audio, ak, av, raw_k
 
     def forward_avatar(
@@ -1389,10 +1424,16 @@ class DenseBlock(ViduS3BackboneBlock):
         *,
         prepared_kv: PreparedAvatarKV | None = None,
         write: bool = True,
+        video_gate: EagleGate | None = None,
     ):
-        scale, gate, mlp_scale, mlp_gate = self.x_modulation[step].unbind(0)
+        table = self.x_modulation if video_gate is None else getattr(self, "gate_x", self.x_modulation)
+        scale, gate, mlp_scale, mlp_gate = table[step].unbind(0)
+        if video_gate is None:
+            video_input = self.modulate(video, scale)
+        else:
+            video, video_input = video_gate.enter(video, scale)
         attended, kv = self.self_attention(
-            self.modulate(video, scale),
+            video_input,
             conditions,
             history,
             video_rope,
@@ -1400,6 +1441,8 @@ class DenseBlock(ViduS3BackboneBlock):
             prepared_kv=prepared_kv,
             write=write,
         )
+        if video_gate is not None:
+            return video_gate.mlp(video, attended, gate, mlp_scale, mlp_gate, self.x_mlp), kv
         video = self.modulate(attended, gate, video)
         video = self.modulate(self.x_mlp(self.modulate(video, mlp_scale)), mlp_gate, video)
         return video, kv
@@ -1477,7 +1520,11 @@ class FinalLayer(nn.Module):
             torch.cat([1 + self.adaln_modulation(time) for time in embeddings]),
             persistent=False,
         )
+        prepare_gate_table(self, "gate_scale", self.scale)
         self.adaln_modulation = None
 
-    def forward(self, video: Tensor, step: int) -> Tensor:
+    def forward(self, video: Tensor, step: int, *, video_gate: EagleGate | None = None) -> Tensor:
+        if video_gate is not None:
+            _, hidden = video_gate.enter(video, getattr(self, "gate_scale", self.scale)[step], final=True)
+            return self.linear(hidden)
         return self.linear(self.norm(video) * self.scale[step])

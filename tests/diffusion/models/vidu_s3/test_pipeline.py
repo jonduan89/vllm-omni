@@ -3419,6 +3419,7 @@ def test_vidu_s3_mini_ulysses8_short_caption_and_kv_spec(tmp_path, monkeypatch) 
         classmethod(lambda cls, device_id=0: DeviceCapability(major=9, minor=0)),
     )
     monkeypatch.setattr(dense_backbone, "apply_rotary", _cpu_apply_rotary)
+    monkeypatch.setattr("vllm_omni.diffusion.models.vidu_s3.kernels.rope.apply_rotary", _cpu_apply_rotary)
     _cached_get_backend_cls.cache_clear()
     od_config = OmniDiffusionConfig(
         model=str(tmp_path),

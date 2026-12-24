@@ -24,6 +24,7 @@ from vllm_omni.diffusion.layers.fused_qk_norm_rope import (
 from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSegmentedKVState
 from vllm_omni.platforms import current_omni_platform
 
+from .kernels.eagle_gate import EagleGate, prepare_gate_table
 from .kernels.eagle_history import try_eagle_history_rope
 from .kernels.gemm import dense_bucket_splits
 from .kernels.moe_gemm import ExpertRouting, dispatch, expert_tuning_rows
@@ -66,6 +67,15 @@ class EditingWindow(NamedTuple):
     positions: EditingPositions
     history: tuple[EditingHistory, ...]
     layers: tuple[EditingAttentionWorkspace, ...]
+
+
+class AvatarGates(NamedTuple):
+    """Residual handoffs local to one denoising step, never stored in the KV cache."""
+
+    video: EagleGate | None = None
+    audio: EagleGate | None = None
+    refs: EagleGate | None = None
+    caption: EagleGate | None = None
 
 
 class ViduS3MoEBackbone(nn.Module):
@@ -557,6 +567,7 @@ class ViduS3MoEBackbone(nn.Module):
             tokens = video[0].permute(1, 2, 3, 0).flatten(0, 2).to(self.device, self.dtype)
             x = self.patch_embed(split_sequence(tokens, self.tp_group))
             pending = []
+            gates = AvatarGates()
             if self.task == "avatar":
                 refs = x[:0]
                 if reference_grids:
@@ -614,6 +625,12 @@ class ViduS3MoEBackbone(nn.Module):
                     tuple(math.prod(shape) for shape in reference_grids),
                     len(prompt),
                 )
+                gates = AvatarGates(
+                    EagleGate.for_stream(x, "pro"),
+                    EagleGate.for_stream(audio, "pro", audio=True),
+                    EagleGate.for_stream(refs, "pro") if pos.references is not None else None,
+                    EagleGate.for_stream(caption, "pro") if caption is not None else None,
+                )
                 for i, (block, history) in enumerate(zip(self.vidu_blocks, histories)):
                     x, audio, refs, caption, current = block(
                         block.avatar,
@@ -624,6 +641,7 @@ class ViduS3MoEBackbone(nn.Module):
                         step,
                         pos,
                         history if prepared is None else prepared.layers[i],
+                        gates=gates,
                         caption_kv=None if caption_kv is None else caption_kv[i],
                         caption_pending=caption_pending,
                         reference_kv=None if reference_kv is None else reference_kv[i],
@@ -632,6 +650,10 @@ class ViduS3MoEBackbone(nn.Module):
                     )
                     if save_kv:
                         pending.append((*history, current) if paged is None else current)
+                # Audio has no output projection. The last block only reads
+                # reference and caption K/V and leaves no update for either.
+                if gates.audio is not None:
+                    audio = gates.audio.finish(audio)
                 if save_kv and paged is None:
                     total, start, keep = past_frames + frames, 0, []
                     for i, count in enumerate((*cached_frames, frames)):
@@ -694,7 +716,7 @@ class ViduS3MoEBackbone(nn.Module):
             counts = sequence_counts(frames * height * width, self.tp_group)
             if self.task == "editing":
                 x = gather_sequence(x, counts, self.tp_group)
-            result = self.final_layer(x, step)
+            result = self.final_layer(x, step) if gates.video is None else self.final_layer(x, step, gate=gates.video)
             if self.task == "avatar":
                 result = gather_sequence(result, counts, self.tp_group)
         velocity = result.float().reshape(frames, height, width, -1).permute(3, 0, 1, 2).unsqueeze(0).contiguous()
@@ -1487,7 +1509,39 @@ class MoEBlock(ViduS3BackboneBlock):
                 torch.cat(self.a_adamod(times[0]), dim=0),
                 persistent=False,
             )
+            # Convert the effective BF16 coefficients once, after +1 and tanh.
+            prepare_gate_table(self, "gate_x", self.x_modulation)
+            prepare_gate_table(self, "gate_a", self.a_modulation)
+            prepare_gate_table(self, "gate_c", self.c_modulation)
         self.x_adamod = self.c_adamod = self.a_adamod = None
+
+    def _avatar_input(self, x, scale, gate):
+        if gate is None:
+            return x, self.modulate(x, scale)
+        return gate.enter(x, scale)
+
+    def _audio_gate_table(self, gate: EagleGate | None) -> tuple[Tensor, ...]:
+        if gate is None:
+            return self.a_modulation.unbind(0)
+        cached = getattr(self, "gate_a", self.a_modulation)
+        if not gate.bf16_audio:
+            return cached.unbind(0)
+        # Only paired calls accept BF16. Use the precomputed FP32 values at
+        # the two ends of the stream so neither boundary needs a Cast kernel.
+        attn_scale, attn_gate, mlp_scale, mlp_gate = self.a_modulation.unbind(0)
+        if gate.pending is None:
+            attn_scale = cached[0]
+        if self.last:
+            mlp_gate = cached[3]
+        return attn_scale, attn_gate, mlp_scale, mlp_gate
+
+    def _avatar_mlp(self, x, attended, table, gate, layer, tokens):
+        _, attn_gate, mlp_scale, mlp_gate = table
+        counts = sequence_counts(tokens, self.tp_group)
+        if gate is None:
+            x = self.modulate(attended, attn_gate, x)
+            return self.modulate(layer(self.modulate(x, mlp_scale), counts), mlp_gate, x)
+        return gate.mlp(x, attended, attn_gate, mlp_scale, mlp_gate, layer, counts=counts)
 
     def avatar(
         self,
@@ -1499,24 +1553,33 @@ class MoEBlock(ViduS3BackboneBlock):
         pos,
         history,
         *,
+        gates: AvatarGates = AvatarGates(),
         caption_kv: AvatarCaptionKV | None = None,
         caption_pending: list[AvatarCaptionKV] | None = None,
         reference_kv: AvatarReferenceKV | None = None,
         reference_pending: list[AvatarReferenceKV] | None = None,
         save_kv: bool = True,
     ):
-        xs, xg, xms, xmg = self.x_modulation[step].unbind(0)
-        audio_attn_scale, ag, ams, amg = self.a_modulation.unbind(0)
-        cs, cg, cms, cmg = self.c_modulation.unbind(0)
-        ref_input = refs
+        # Fused streams use cached FP32 copies unless the SDK can consume
+        # the native BF16 audio coefficients directly.
+        video_tables = getattr(self, "gate_x", self.x_modulation)
+        xt = (self.x_modulation if gates.video is None else video_tables)[step].unbind(0)
+        at = self._audio_gate_table(gates.audio)
+        ref_input, caption_input = refs, None
         if pos.references is not None:
-            rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
-            ref_input = self.modulate(refs, rs)
+            rt = (self.x_modulation if gates.refs is None else video_tables)[0].unbind(0)
+            refs, ref_input = self._avatar_input(refs, rt[0], gates.refs)
+        video, video_input = self._avatar_input(video, xt[0], gates.video)
+        audio, audio_input = self._avatar_input(audio, at[0], gates.audio)
+        if caption_kv is None:
+            caption_table = self.c_modulation if gates.caption is None else getattr(self, "gate_c", self.c_modulation)
+            ct = caption_table.unbind(0)
+            caption, caption_input = self._avatar_input(caption, ct[0], gates.caption)
         vx, ax, rx, cx, current = self.self_attention.avatar(
-            self.modulate(video, xs),
-            self.modulate(audio, audio_attn_scale),
+            video_input,
+            audio_input,
             ref_input,
-            self.modulate(caption, cs) if caption_kv is None else None,
+            caption_input,
             pos,
             history,
             caption_kv=caption_kv,
@@ -1526,19 +1589,11 @@ class MoEBlock(ViduS3BackboneBlock):
             save_kv=save_kv,
         )
         if rx is not None:
-            refs = self.modulate(rx, rg, refs)
-            counts = sequence_counts(sum(pos.reference_sizes), self.tp_group)
-            refs = self.modulate(self.x_mlp(self.modulate(refs, rms), counts), rmg, refs)
-        video = self.modulate(vx, xg, video)
-        counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
-        video = self.modulate(self.x_mlp(self.modulate(video, xms), counts), xmg, video)
-        audio = self.modulate(ax, ag, audio)
-        counts = sequence_counts(pos.audio.cos.shape[0], self.tp_group)
-        audio = self.modulate(self.a_mlp(self.modulate(audio, ams), counts), amg, audio)
+            refs = self._avatar_mlp(refs, rx, rt, gates.refs, self.x_mlp, sum(pos.reference_sizes))
+        video = self._avatar_mlp(video, vx, xt, gates.video, self.x_mlp, pos.video.cos.shape[0])
+        audio = self._avatar_mlp(audio, ax, at, gates.audio, self.a_mlp, pos.audio.cos.shape[0])
         if not self.last and caption_kv is None:
-            caption = self.modulate(cx, cg, caption)
-            counts = sequence_counts(pos.caption_tokens, self.tp_group)
-            caption = self.modulate(self.c_mlp(self.modulate(caption, cms), counts), cmg, caption)
+            caption = self._avatar_mlp(caption, cx, ct, gates.caption, self.c_mlp, pos.caption_tokens)
         return video, audio, refs, caption, current
 
     def prefill_editing(self, refs, caption, reference_ropes, reference_segment):
@@ -1617,7 +1672,11 @@ class FinalLayer(nn.Module):
             torch.cat([1 + self.adaln_modulation(time) for time in times]),
             persistent=False,
         )
+        prepare_gate_table(self, "gate_scale", self.scale)
         self.adaln_modulation = None
 
-    def forward(self, x: Tensor, step: int) -> Tensor:
+    def forward(self, x: Tensor, step: int, *, gate: EagleGate | None = None) -> Tensor:
+        if gate is not None:
+            _, hidden = gate.enter(x, getattr(self, "gate_scale", self.scale)[step])
+            return self.linear(hidden)
         return self.linear(self.norm(x) * self.scale[step])
