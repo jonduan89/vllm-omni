@@ -1072,13 +1072,11 @@ def test_vidu_cannbot_short_quant_graph(device: torch.device, monkeypatch) -> No
 def test_vidu_cannbot_qkv_norm_rope(
     device: torch.device, pro: bool, raw: bool, heads: int, audio: bool, monkeypatch
 ) -> None:
-    from unittest.mock import patch
-
     pytest.importorskip("cannbotdsl")
     from vllm_omni.diffusion.models.vidu_s3.kernels.rope import qkv_norm_rope, temporal_rotary, video_rotary
     from vllm_omni.diffusion.models.vidu_s3.layers import RMSNorm
     from vllm_omni.diffusion.models.vidu_s3.moe_backbone import RMSNorm as ProRMSNorm
-    from vllm_omni.platforms.npu.models import vidu_s3_norm_rope
+    from vllm_omni.platforms.npu.models import vidu_s3
 
     generator = torch.Generator().manual_seed(317)
     x = torch.randn(63, heads, 3, 128, generator=generator, dtype=torch.bfloat16).to(device)
@@ -1092,16 +1090,14 @@ def test_vidu_cannbot_qkv_norm_rope(
     for norm in norms:
         norm.weight.copy_(torch.rand(128, generator=generator) + 0.5)
         norm.to(device)
-    monkeypatch.delenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", raising=False)
+    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
     expected = qkv_norm_rope(x, *norms, phases, pro=pro, raw=raw, fused=pro and not raw)
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", "1")
-    with patch.object(vidu_s3_norm_rope, "norm_rope", wraps=vidu_s3_norm_rope.norm_rope) as op:
-        actual = qkv_norm_rope(x, *norms, phases, pro=pro, raw=raw, fused=pro and not raw)
-        op.assert_called_once()
-        # Non-contiguous QKV still uses the regular model implementation.
-        view = x[:, ::2]
-        fallback = qkv_norm_rope(view, *norms, phases, pro=pro, raw=raw, fused=pro and not raw)
-        op.assert_called_once()
+    args = (norms[0].weight, norms[1].weight, *phases)
+    actual = vidu_s3.fused_norm_rope(x, *args, pro=pro, raw=raw)
+    assert actual is not None
+    view = x[:, ::2]
+    assert vidu_s3.fused_norm_rope(view, *args, pro=pro, raw=raw) is None
+    fallback = qkv_norm_rope(view, *norms, phases, pro=pro, raw=raw, fused=pro and not raw)
     for i, (got, ref) in enumerate(zip(actual, expected, strict=True)):
         assert got.is_contiguous()
         torch.testing.assert_close(fallback[i], ref[:, ::2], rtol=0, atol=0)
@@ -1113,26 +1109,29 @@ def test_vidu_cannbot_qkv_norm_rope(
 
 @pytest.mark.parametrize("device", [_ASCEND[1]], indirect=True)
 @torch.inference_mode()
-def test_vidu_cannbot_prepared_kv(device: torch.device, monkeypatch) -> None:
+def test_vidu_eagle_prepared_kv(device: torch.device, monkeypatch) -> None:
     """Keep Mini's history key unbiased while writing rotated K to the live KV slot."""
-    from unittest.mock import patch
+    from unittest.mock import Mock
 
-    pytest.importorskip("cannbotdsl")
     from vllm_omni.diffusion.models.vidu_s3.kernels.rope import qkv_norm_rope, video_rotary
     from vllm_omni.diffusion.models.vidu_s3.layers import RMSNorm
-    from vllm_omni.platforms.npu.models import vidu_s3_norm_rope
+    from vllm_omni.platforms.npu.models import vidu_s3_eagle
 
     x = torch.randn(17, 32, 3, 128, dtype=torch.bfloat16, device=device)
     phases = video_rotary([(1, 1, 17)], 0, 128, device, mode="exp2")
     norms = [RMSNorm(128, dtype=x.dtype).to(device) for _ in range(2)]
     bias = torch.randn(128, device=device, dtype=x.dtype)
     keys = x.new_zeros((19, 32, 128))
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", "1")
-    with patch.object(vidu_s3_norm_rope, "norm_rope", wraps=vidu_s3_norm_rope.norm_rope) as op:
-        q, k, v, history = qkv_norm_rope(x, *norms, phases)
-        q_bias, _, v_bias, saved = qkv_norm_rope(x, *norms, phases, add_bias=bias, k_out=keys[1:-1], write=False)
-        assert op.call_count == 2
+    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
+    q, k, v, history = qkv_norm_rope(x, *norms, phases)
+    op = Mock(return_value=(q.clone(), k.clone(), v.clone(), history.clone()))
+    monkeypatch.setattr(vidu_s3_eagle, "_extended_eagle_v2", lambda: op)
+    monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
+    q_bias, k_bias, v_bias, saved = qkv_norm_rope(x, *norms, phases, add_bias=bias, k_out=keys[1:-1], write=False)
+    op.assert_called_once()
+    assert op.call_args.kwargs["k_cache_mode"] == 2
     torch.testing.assert_close(q_bias, q + bias, atol=0, rtol=0)
+    torch.testing.assert_close(k_bias, k + bias, atol=0, rtol=0)
     torch.testing.assert_close(keys[1:-1], k + bias, atol=0, rtol=0)
     torch.testing.assert_close(v_bias, v, atol=0, rtol=0)
     torch.testing.assert_close(saved, history, atol=0, rtol=0)
@@ -1143,13 +1142,11 @@ def test_vidu_cannbot_prepared_kv(device: torch.device, monkeypatch) -> None:
 @pytest.mark.parametrize("audio", [False, True])
 @torch.inference_mode()
 def test_vidu_cannbot_refiner_norm_rope(device: torch.device, audio: bool, monkeypatch) -> None:
-    from unittest.mock import patch
-
     pytest.importorskip("cannbotdsl")
     from vllm_omni.diffusion.models.vidu_s3.dense_refiner import refiner_norm_rope
     from vllm_omni.diffusion.models.vidu_s3.kernels.rope import temporal_rotary, video_rotary
     from vllm_omni.diffusion.models.vidu_s3.layers import RMSNorm
-    from vllm_omni.platforms.npu.models import vidu_s3_norm_rope
+    from vllm_omni.platforms.npu.models import vidu_s3
 
     gen = torch.Generator().manual_seed(700)
     x = torch.randn(1, 15, 8, 3, 128, generator=gen, dtype=torch.bfloat16).to(device).permute(1, 2, 0, 3, 4)
@@ -1161,12 +1158,13 @@ def test_vidu_cannbot_refiner_norm_rope(device: torch.device, audio: bool, monke
     norms = [RMSNorm(128, dtype=torch.bfloat16).to(device) for _ in range(2)]
     for norm in norms:
         norm.weight.copy_(torch.rand(128, generator=gen) + 0.5)
-    monkeypatch.delenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", raising=False)
+    monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
     expected = refiner_norm_rope(x, *norms, phases)
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", "1")
-    with patch.object(vidu_s3_norm_rope, "norm_rope", wraps=vidu_s3_norm_rope.norm_rope) as op:
-        actual = refiner_norm_rope(x, *norms, phases)
-        op.assert_called_once()
+    result = vidu_s3.fused_norm_rope(
+        x.squeeze(2), norms[0].weight, norms[1].weight, *phases, pro=False, raw=False, refiner=True
+    )
+    assert result is not None and result[3] is None
+    actual = tuple(t.transpose(0, 1).unsqueeze(0) for t in result[:3])
     for got, ref in zip(actual, expected, strict=True):
         assert got.shape == (1, 8, 15, 128)
         torch.testing.assert_close(got, ref, rtol=0.008, atol=2e-6)
@@ -1177,9 +1175,7 @@ def test_vidu_cannbot_refiner_norm_rope(device: torch.device, audio: bool, monke
 @pytest.mark.parametrize(("pro", "raw", "heads"), [(False, False, 32), (True, True, 8), (True, False, 8)])
 @pytest.mark.parametrize("tokens", [17, 4128, 16512])
 @torch.inference_mode()
-def test_vidu_norm_rope_direct(
-    device: torch.device, pro: bool, raw: bool, heads: int, tokens: int, monkeypatch
-) -> None:
+def test_vidu_norm_rope_direct(device: torch.device, pro: bool, raw: bool, heads: int, tokens: int) -> None:
     from unittest.mock import patch
 
     cbd = pytest.importorskip("cannbotdsl")
@@ -1187,28 +1183,26 @@ def test_vidu_norm_rope_direct(
         pytest.skip("Requires CANNBot device export")
     from vllm_omni.platforms.npu.models import vidu_s3, vidu_s3_norm_rope
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", "1")
-    switch = "VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE_DIRECT"
     x = torch.randn(tokens, heads, 3, 128, dtype=torch.bfloat16, device=device)
     qw, kw = torch.randn(2, 128, dtype=x.dtype, device=device).unbind()
     angle = torch.randn(tokens, 64, device=device)
     c, s = angle.cos(), angle.sin()
 
-    def run():
-        return vidu_s3.fused_norm_rope(x, qw, kw, c, s, (32, 48, 48), pro=pro, raw=raw)
+    def run(*, direct: bool):
+        result = vidu_s3.fused_norm_rope(x, qw, kw, c, s, (32, 48, 48), pro=pro, raw=raw, direct=direct)
+        assert result is not None
+        return result
 
-    monkeypatch.setenv(switch, "0")
-    ref = run()
-    monkeypatch.setenv(switch, "1")
+    ref = run(direct=False)
     stream = torch.npu.Stream(device=device)
     stream.wait_stream(torch.npu.current_stream(device))
     with (
         torch.npu.stream(stream),
         patch.object(vidu_s3_norm_rope, "_program", side_effect=AssertionError("direct path missed")),
     ):
-        actual = run()
+        actual = run(direct=True)
         x.zero_()
-        later = run()
+        later = run(direct=True)
     torch.npu.current_stream(device).wait_stream(stream)
     for expected, got, zero in zip(ref, actual, later, strict=True):
         torch.testing.assert_close(got, expected, atol=0, rtol=0)
@@ -1218,14 +1212,11 @@ def test_vidu_norm_rope_direct(
 @pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
 @torch.inference_mode()
 def test_vidu_cannbot_avatar_history_norm_rope(device: torch.device, monkeypatch) -> None:
-    from unittest.mock import patch
-
     pytest.importorskip("cannbotdsl")
     from vllm_omni.diffusion.models.vidu_s3.kernels.rope import avatar_history_norm_rope, temporal_rotary, video_rotary
-    from vllm_omni.platforms.npu.models import vidu_s3, vidu_s3_norm_rope
+    from vllm_omni.platforms.npu.models import vidu_s3
 
     gen = torch.Generator().manual_seed(42)
-    flag = "VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE"
     monkeypatch.setattr("vllm_omni.diffusion.layers.fused_qk_norm_rope.get_pro_single_stream_rope", lambda: None)
     vw, aw, identity = torch.randn(3, 128, generator=gen, dtype=torch.bfloat16).to(device).unbind()
     for nv, na in ((37, 7), (63, 3)):
@@ -1236,12 +1227,9 @@ def test_vidu_cannbot_avatar_history_norm_rope(device: torch.device, monkeypatch
         vp = video_rotary([(1, 1, nv)], 2, 128, device, mode="exp")
         ap = temporal_rotary(2, na, 32, device, mode="exp")
         args = vw, aw, vp, ap, identity
-        monkeypatch.delenv(flag, raising=False)
         expected = avatar_history_norm_rope(video, audio, *args)
-        monkeypatch.setenv(flag, "1")
-        with patch.object(vidu_s3_norm_rope, "history_norm_rope", wraps=vidu_s3_norm_rope.history_norm_rope) as op:
-            actual = avatar_history_norm_rope(video, audio, *args)
-            op.assert_called_once()
+        actual = vidu_s3.fused_history_norm_rope(video, audio, *args)
+        assert actual is not None
         for got, ref in zip(actual, expected, strict=True):
             torch.testing.assert_close(got, ref, atol=0.03125, rtol=0.008)
             assert (got.float() - ref.float()).norm() < 1e-3 * ref.float().norm()
@@ -1254,7 +1242,7 @@ def test_vidu_cannbot_avatar_history_norm_rope(device: torch.device, monkeypatch
 @pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
 @pytest.mark.parametrize("mode", ["backbone", "refiner", "selected"])
 @pytest.mark.parametrize("add", [False, True])
-def test_vidu_rms_affine(device: torch.device, mode: str, add: bool, monkeypatch) -> None:
+def test_vidu_rms_affine(device: torch.device, mode: str, add: bool) -> None:
     pytest.importorskip("cannbotdsl")
     from vllm_omni.platforms.npu.models.vidu_s3 import fused_rms_affine
 
@@ -1269,9 +1257,6 @@ def test_vidu_rms_affine(device: torch.device, mode: str, add: bool, monkeypatch
         scale = torch.randn(2, 4, 4096, device=device)[:, 2]
         selector = torch.tensor([0, 1, 1, 0, 0, 1, 0], device=device)
     kwargs = dict(refiner=refiner, selector=selector)
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE", "0")
-    assert fused_rms_affine(x, scale, skip, **kwargs) is None
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE", "1")
     assert fused_rms_affine(x[:, :0], scale, skip, **kwargs) is None
     assert fused_rms_affine(x[..., ::2], scale, skip, **kwargs) is None
     result = fused_rms_affine(x, scale, skip, **kwargs)
@@ -1681,7 +1666,6 @@ def test_vidu_avatar_history_prefers_single_stream(device: torch.device, monkeyp
     from vllm_omni.diffusion.models.vidu_s3.kernels.rope import RotaryPhases, avatar_history_norm_rope
     from vllm_omni.platforms.npu.models import vidu_s3
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", "1")
     monkeypatch.setattr(vidu_s3, "fused_history_norm_rope", Mock(side_effect=AssertionError("Unexpected DSL call")))
     single = Mock(side_effect=lambda key, *args, **kwargs: key.clone())
     monkeypatch.setattr(mod, "get_pro_single_stream_rope", lambda: single)

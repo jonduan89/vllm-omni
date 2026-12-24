@@ -39,12 +39,15 @@ def test_requires_extended_sdk_and_matching_plugin(monkeypatch):
 
 
 @pytest.mark.cpu
+@pytest.mark.parametrize("strided", [False, True])
 @pytest.mark.parametrize("widths", [(32,), (32, 48, 48)])
 @pytest.mark.parametrize("mode,cache", [("mini", 2), ("refiner", None), ("pro", 0), ("pro", 1), ("pro", 2)])
-def test_extended_dispatch(monkeypatch, widths, mode, cache):
+def test_extended_dispatch(monkeypatch, widths, mode, cache, strided):
     from vllm_omni.platforms.npu.models import vidu_s3_eagle as eagle
 
     packed = torch.empty(13, 9, 3, 128, dtype=torch.bfloat16)[:, 1:]
+    if not strided:
+        packed = packed.contiguous()
     gain = torch.ones(128, dtype=torch.bfloat16)
     phase = torch.ones(13, sum(widths) // 2)
     device = SimpleNamespace(type="npu")
@@ -65,7 +68,6 @@ def test_extended_dispatch(monkeypatch, widths, mode, cache):
     op = Mock(return_value=(1, 2, 3) if cache is None else (1, 2, 3, cache))
     monkeypatch.setattr(eagle, "is_a5", lambda _: True)
     monkeypatch.setattr(eagle, "_extended_eagle_v2", lambda: op)
-    monkeypatch.delenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", raising=False)
     monkeypatch.delenv("VLLM_OMNI_VIDU_EAGLE_V2", raising=False)
     assert eagle.try_eagle_qkv(*args, widths, mode=mode) is None
     monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
@@ -87,17 +89,6 @@ def test_extended_dispatch(monkeypatch, widths, mode, cache):
         assert opts["k_cache_mode"] == cache
     assert "dsl_rms" not in opts
 
-    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", "1")
-    monkeypatch.setattr(eagle, "_has_dsl_rms", lambda: True)
-    for tensor in (packed, packed.contiguous()):
-        args[0] = proxy(tensor)
-        assert eagle.try_eagle_qkv(*args, widths, mode=mode, pro_cache=cache or 0) is not None
-        dsl_expected = mode == "refiner" or (mode == "mini" and tensor.is_contiguous())
-        assert op.call_args.kwargs.get("dsl_rms", False) == dsl_expected
-    monkeypatch.setattr(eagle, "_has_dsl_rms", lambda: False)
-    result = eagle.try_eagle_qkv(*args, widths, mode=mode, pro_cache=cache or 0)
-    assert (result is None) == (mode != "pro")
-
 
 @pytest.mark.parametrize("device", [pytest.param("npu:0", marks=hardware_marks(res={"npu": "A5"}, num_cards=1))])
 @pytest.mark.parametrize("widths", [(32,), (32, 48, 48)])
@@ -117,7 +108,6 @@ def test_eagle_v2_model_paths(device, widths, heads, monkeypatch):
     from vllm_omni.platforms.npu.models import vidu_s3_eagle as eagle
 
     monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_V2", "1")
-    monkeypatch.delenv("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE", raising=False)
     op = Mock(wraps=eagle._extended_eagle_v2())
     monkeypatch.setattr(eagle, "_extended_eagle_v2", lambda: op)
     rng = torch.Generator().manual_seed(1195)

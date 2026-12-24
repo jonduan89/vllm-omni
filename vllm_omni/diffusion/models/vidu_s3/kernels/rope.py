@@ -454,15 +454,10 @@ def qkv_norm_rope(
     Pro Avatar re-normalizes history, so it caches K before RMSNorm. Mini
     and Pro Editing cache normalized K. Sink selection stays at the caller.
     """
-    if qkv.device.type == "npu":
-        from vllm_omni.platforms.npu.models import vidu_s3
+    if qkv.device.type == "npu" and not pro and not raw:
         from vllm_omni.platforms.npu.models.vidu_s3_eagle import try_eagle_qkv
 
-        result = None
-        if not pro and not raw:
-            result = try_eagle_qkv(qkv, q_norm.weight, k_norm.weight, *phases, mode="mini", fused=fused)
-        if result is None:
-            result = vidu_s3.fused_norm_rope(qkv, q_norm.weight, k_norm.weight, *phases, pro=pro, raw=raw)
+        result = try_eagle_qkv(qkv, q_norm.weight, k_norm.weight, *phases, mode="mini", fused=fused)
         if result is not None:
             q, k, v, history = result
             assert history is not None
@@ -500,19 +495,8 @@ def avatar_history_norm_rope(
     identity: Tensor,
 ) -> tuple[Tensor, Tensor]:
     """Recompute both history keys from pre-norm K. Only video receives the identity embedding."""
-    from vllm_omni.diffusion.layers.fused_qk_norm_rope import (
-        fused_pro_rmsnorm_grouped_rope,
-        get_pro_single_stream_rope,
-    )
+    from vllm_omni.diffusion.layers.fused_qk_norm_rope import fused_pro_rmsnorm_grouped_rope
 
-    if video.device.type == "npu" and get_pro_single_stream_rope() is None:
-        from vllm_omni.platforms.npu.models import vidu_s3
-
-        result = vidu_s3.fused_history_norm_rope(
-            video, audio, video_weight, audio_weight, video_phases, audio_phases, identity
-        )
-        if result is not None:
-            return result
     return (
         fused_pro_rmsnorm_grouped_rope(
             video, video_weight, video_phases.cos, video_phases.sin, widths=video_phases.widths

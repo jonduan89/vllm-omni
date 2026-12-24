@@ -33,17 +33,6 @@ def _extended_eagle_v2():
     return getattr(fused_ops, "eagle_split_norm_rope_concat_v2", None)
 
 
-@lru_cache(maxsize=1)
-def _has_dsl_rms() -> bool:
-    from mindiesd import fused_ops
-
-    if not getattr(fused_ops, "EAGLE_QKV_V2_SUPPORTS_DSL_RMS", False):
-        return False
-    packet = getattr(torch.ops.mindiesd, "eagle_split_norm_rope_concat_v2", None)
-    native = getattr(packet, "default", None)
-    return native is not None and any(arg.name == "dsl_rms" for arg in native._schema.arguments)
-
-
 def try_eagle_qkv(
     qkv: Tensor,
     q_weight: Tensor | None,
@@ -84,19 +73,6 @@ def try_eagle_qkv(
     if op is None:
         return None
 
-    # Test the original strides before materializing the local head band. The
-    # verified DSL accepts a strided refiner but falls through to native RMS
-    # for Mini tensor-parallel or sequence-parallel audio.
-    dsl_rms = (
-        mode != "pro"
-        and os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE") == "1"
-        and qkv.shape[1] <= 32
-        and (mode == "refiner" or qkv.is_contiguous())
-        and all(t.is_contiguous() for t in inputs[1:])
-    )
-    if dsl_rms and (fused or not _has_dsl_rms()):
-        return None  # Use the verified provider if the installed wheel predates this option.
-
     # TP/CP audio selects a local head band from a replicated projection.
     args = tuple(t.contiguous() for t in inputs)
     options = dict(
@@ -110,8 +86,6 @@ def try_eagle_qkv(
         rope_fused=fused,
         norm_bf16_gain=mode == "pro",
     )
-    if dsl_rms:
-        options["dsl_rms"] = True
     if mode == "refiner":
         # Omit k_cache_mode for the three-output API. Keep FP32 through rotation.
         q, k, v = op(*args, **options)

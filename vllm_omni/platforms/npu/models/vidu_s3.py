@@ -65,10 +65,9 @@ def fused_rms_affine(
     refiner: bool = False,
     selector: Tensor | None = None,
 ) -> Tensor | None:
-    """Use the A5 DSL path only for supported non-affine block layouts."""
+    """Standalone A5 DSL reference for modulation kernel comparisons."""
     if (
-        os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE") != "1"
-        or not is_a5(x.device)
+        not is_a5(x.device)
         or not x.numel()
         or x.ndim < 2
         or not x.is_contiguous()
@@ -267,11 +266,11 @@ def fused_norm_rope(
     pro: bool,
     raw: bool,
     refiner: bool = False,
+    direct: bool = True,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor | None] | None:
-    """Try packed BF16 QKV on 950. Return None for the ordinary path."""
+    """Standalone DSL benchmark for packed BF16 QKV on 950."""
     if (
-        os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE") != "1"
-        or not is_a5(qkv.device)
+        not is_a5(qkv.device)
         or qkv.ndim != 4
         or not qkv.numel()
         or qkv.shape[2:] != (3, 128)
@@ -294,7 +293,9 @@ def fused_norm_rope(
 
     from .vidu_s3_norm_rope import norm_rope
 
-    return norm_rope(qkv.contiguous(), q_weight, k_weight, cosine, sine, pro=pro, raw=raw, refiner=refiner)
+    return norm_rope(
+        qkv.contiguous(), q_weight, k_weight, cosine, sine, pro=pro, raw=raw, refiner=refiner, direct=direct
+    )
 
 
 def fused_history_norm_rope(
@@ -306,8 +307,8 @@ def fused_history_norm_rope(
     audio_phases: RotaryPhases,
     identity: Tensor,
 ) -> tuple[Tensor, Tensor] | None:
-    """Try a single launch for raw Avatar Pro keys from both history streams."""
-    if os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE") != "1" or not is_a5(video.device):
+    """Standalone DSL reference for paired Avatar Pro history keys."""
+    if not is_a5(video.device):
         return None
     vc, vs, video_widths = video_phases
     ac, asin, audio_widths = audio_phases

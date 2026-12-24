@@ -379,12 +379,6 @@ def _refiner_affine_kernel(
 
 
 def refiner_affine(x, scale, residual=None, *, selector=None):
-    if x.device.type == "npu":
-        from vllm_omni.platforms.npu.models.vidu_s3 import fused_rms_affine
-
-        result = fused_rms_affine(x, scale, residual, refiner=True, selector=selector)
-        if result is not None:
-            return result
     width = x.shape[-1]
     rows = x.numel() // width if width > 0 else 0
     has_selector = selector is not None
@@ -450,19 +444,12 @@ def refiner_affine(x, scale, residual=None, *, selector=None):
 def refiner_norm_rope(qkv: Tensor, q_norm: RMSNorm, k_norm: RMSNorm, phases: RotaryPhases):
     """Convert [T,H,B,3,D] to BHTD, retaining FP32 through rotation."""
     if qkv.device.type == "npu" and qkv.shape[2] == 1:
-        from vllm_omni.platforms.npu.models import vidu_s3
         from vllm_omni.platforms.npu.models.vidu_s3_eagle import try_eagle_qkv
 
         result = try_eagle_qkv(qkv.squeeze(2), q_norm.weight, k_norm.weight, *phases, mode="refiner")
         if result is not None:
             q, k, v, _ = result
             return q, k, v
-        result = vidu_s3.fused_norm_rope(
-            qkv.squeeze(2), q_norm.weight, k_norm.weight, *phases, pro=False, raw=False, refiner=True
-        )
-        if result is not None:
-            q, k, v, _ = result
-            return tuple(t.transpose(0, 1).unsqueeze(0) for t in (q, k, v))
 
     q, k, v = qkv.permute(2, 1, 0, 3, 4).unbind(-2)
     q = apply_rotary(

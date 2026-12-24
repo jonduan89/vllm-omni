@@ -108,10 +108,10 @@ def test_gate_handoff(monkeypatch, path):
 
 
 @pytest.mark.parametrize(
-    ("kind", "final", "expected"),
-    [("mini", False, "mini_dsl"), ("mini", True, "mini_dsl_final"), ("refiner", False, "refiner_dsl")],
+    ("kind", "refiner_torch", "expected"),
+    [("mini", False, "mini"), ("refiner", False, "refiner"), ("refiner", True, "refiner_torch")],
 )
-def test_verified_gate_rounding_selection(kind, final, expected):
+def test_gate_rounding_through_final_projection(kind, refiner_torch, expected):
     from vllm_omni.diffusion.models.vidu_s3.kernels.eagle_gate import EagleGate
 
     x = torch.ones(2, 128, dtype=torch.bfloat16)
@@ -122,19 +122,22 @@ def test_verified_gate_rounding_selection(kind, final, expected):
         modes.append(norm_mode)
         return residual, residual
 
-    stream = EagleGate(fused, kind, None, dense_dsl=True)
+    stream = EagleGate(fused, kind, None, refiner_torch=refiner_torch)
     stream.enter(x, table)
     stream.mlp(x, x, table, table, table, nn.Identity())
-    stream.enter(x, table, final=final)
-    assert modes == [f"{kind}_dsl", f"{kind}_dsl", expected]
+    stream.enter(x, table)
+    assert modes == [expected] * 3
     assert stream.pending is None
 
 
-@pytest.mark.parametrize("fast, available, expected", [
-    (True, False, "refiner"),
-    (False, False, None),
-    (False, True, "refiner_torch"),
-])
+@pytest.mark.parametrize(
+    "fast, available, expected",
+    [
+        (True, False, "refiner"),
+        (False, False, None),
+        (False, True, "refiner_torch"),
+    ],
+)
 def test_refiner_gate_uses_reference_arithmetic(monkeypatch, fast, available, expected):
     from types import SimpleNamespace
 
@@ -143,7 +146,6 @@ def test_refiner_gate_uses_reference_arithmetic(monkeypatch, fast, available, ex
     from vllm_omni.platforms import npu
 
     monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_GATE_V2", "1")
-    monkeypatch.delenv("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE", raising=False)
     monkeypatch.setattr(npu, "is_a5", lambda device: True)
     monkeypatch.setattr(utils, "ascend_fast_mode", lambda device: fast)
     monkeypatch.setattr(eagle_gate, "_has_refiner_torch_gate", lambda rows: rows == 27 and available)

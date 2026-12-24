@@ -1525,6 +1525,6 @@ class FinalLayer(nn.Module):
 
     def forward(self, video: Tensor, step: int, *, video_gate: EagleGate | None = None) -> Tensor:
         if video_gate is not None:
-            _, hidden = video_gate.enter(video, getattr(self, "gate_scale", self.scale)[step], final=True)
+            _, hidden = video_gate.enter(video, getattr(self, "gate_scale", self.scale)[step])
             return self.linear(hidden)
         return self.linear(self.norm(video) * self.scale[step])

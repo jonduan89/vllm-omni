@@ -188,81 +188,46 @@ validate the completed MP4 with both commands above. The resulting
 For Avatar and Editing over WebSocket, see the
 [Ascend 950DT streaming recipe](./Vidu-S3-NPU-950DT.md).
 
-## Optional CANNBot DSL kernels on Ascend 950DT
+## Eagle and W8A8 operators on Ascend 950DT
 
-Install `cannbot-dsl` and a working CANN compiler in the runtime environment
-(tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). All three switches are
-opt-in and import the package only when selected. The first call for a new
-shape and dtype may compile a program. Warm up each target resolution
-before serving requests.
-
-To enable all Vidu S3 DSL operators, set these variables before starting
-the workers. Each switch can also be used independently.
+Use a MindIE-SD build that extends [PR #1195](https://gitcode.com/Ascend/MindIE-SD/pull/1195)
+with Mini key caching, EagleHistoryRope and EagleIndexedGateNormModulateV2.
+The W8A8 projections also need `cannbot-dsl` and a working CANN compiler
+(tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). Enable these paths before
+starting the workers. Warm up each resolution because the first call for a
+new shape and dtype may compile a program.
 
 ```bash
 export VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL=1
-export VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE=1
-export VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE=1
+export VLLM_OMNI_VIDU_S3_CANNBOT_QUANT_GRAPH=1
+export VLLM_OMNI_VIDU_STATIC_KV=1
+export VLLM_OMNI_VIDU_EAGLE_HISTORY_ROPE=1
+export VLLM_OMNI_VIDU_EAGLE_V2=1
+export VLLM_OMNI_VIDU_EAGLE_GATE_V2=1
+export VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2=1
 ```
 
-### RMS normalization, modulation and residual addition
+### Eagle normalization, RoPE and modulation
 
-The RMS affine switch fuses normalization and scaling, including the
-residual addition when present. The Mini and Pro backbones apply BF16
-scales. The refiner uses FP32 scales, including those selected per token.
-Unsupported inputs keep the model's original implementation.
+- **EagleSplitNormRopeConcatV2** splits packed BF16 QKV of shape
+  `[tokens, local_heads, 3, 128]`, normalizes Q and K and applies RoPE.
+  Video uses sections of 32, 48 and 48 channels. Audio rotates only the
+  first 32 channels. The refiner uses this path for batch size one and
+  keeps FP32 through rotation.
+- **EagleHistoryRope** rotates cached video and audio keys for Mini and Pro
+  Avatar. Mini stores normalized keys. Pro Avatar stores raw keys, so the
+  operator applies RMSNorm and BF16 gain before rotation. Only video
+  receives the identity embedding. With static KV, realtime Avatar prepares
+  history once per generation chunk and reuses it across denoising steps.
+- **EagleIndexedGateNormModulateV2** combines residual gating, RMSNorm and
+  modulation for supported Mini, Pro Avatar and refiner streams. The
+  refiner uses FP32 scales and can select a scale per token. The Pro
+  switch controls Pro participation when the main Gate V2 switch is on.
 
-For supported exports the worker builds a small C++ adapter against
-PyTorch and TorchNPU. It submits the kernel to the current stream through
-the TorchNPU task queue. This avoids draining earlier operations on each
-call. The adapter needs a C++17 compiler and the Python, PyTorch and
-TorchNPU development headers. If queued submission is unavailable the
-worker tries direct launch and then the standard DSL provider.
-Warm up both residual and non-residual calls before measuring latency.
-
-### Fused QKV normalization and RoPE
-
-Set `VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE=1` to fuse Q/K RMSNorm and
-RoPE in Mini and the refiner independently of the W8A8 switch. Warm up each shape before
-timing or capturing a graph. The kernel consumes contiguous BF16
-`[tokens, local_heads, 3, 128]` QKV, BF16 gains and FP32 phase tables.
-It pairs channels separately within the video groups (32, 48, 48).
-Audio rotates only the first 32 channels. The refiner uses this path for
-batch size one and keeps FP32 through the rotation. Unsupported layouts,
-other devices and separate segment rotations use the default path.
-
-The Pro backbone uses [MindIE-SD Eagle V2](https://gitcode.com/Ascend/MindIE-SD/merge_requests/1195)
-for packed video and audio QKV on 950DT, independently of the DSL switches.
-It requires the `rotary_dim` API in both the wrapper and the native operator.
-Incompatible builds use the model's rotary implementation. Mini saves normalized
-K before rotation. Pro Avatar saves raw K, while Pro Editing keeps rotated
-sink keys and normalized rolling keys.
-
-Avatar Pro prefers the optional `single_stream_pro_rmsnorm_grouped_rope`
-for history. When that entry point is absent, the DSL switch above enables
-paired history processing. Only video receives the identity embedding.
-The history kernel leaves the raw keys unchanged.
-
-For any positive video token count and 8 or 32 local heads, the Mini backbone uses
-`cannbotdsl.export_device` to compile the same kernel for the input shape.
-The process caches up to 32 launchers keyed by token count, local head count,
-Pro and raw-key flags, and vector core count. A cache miss requires `bisheng`
-on PATH. Each call uses the current TorchNPU stream, the caller's input
-addresses, and fresh outputs.
-During graph capture, for unsupported layouts, or if the device export
-cannot be compiled, the standard DSL provider handles the call. To force
-the provider, set `VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE_DIRECT=0`.
-
-Run the benchmark from the repository root on one 950DT. For each token count
-it checks that direct launch and the DSL provider produce identical outputs
-and reports both alongside the default NPU implementation. It measures
-median NPU event time and host submission time for packed QKV through the
-history output, excluding projection, attention, communication and initial
-compilation. Submission and device execution can overlap.
-
-```bash
-python -m benchmarks.diffusion.bench_vidu_s3_norm_rope --tokens 4128 16512 --rounds 9 --iters 20
-```
+Unsupported inputs or missing Eagle operators use the model's existing
+fallbacks. For a byte comparison of Eagle OFF and ON, keep both W8A8
+switches unchanged. Different W8A8 implementations can round FP32 partial
+sums differently and change the output.
 
 ### W8A8 projections
 

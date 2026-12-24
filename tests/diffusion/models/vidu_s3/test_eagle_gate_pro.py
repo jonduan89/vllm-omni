@@ -99,9 +99,17 @@ def test_pro_gate_handoff(monkeypatch, cached_refs, cached_caption, bf16_audio):
     def run():
         rp, cp = [], []
         result = model.forward_step(
-            video, prompt, 1, audio=audio, source=None, references=refs, save_kv=True,
-            reference_kv=refs_kv if cached_refs else None, caption_kv=cap_kv if cached_caption else None,
-            reference_pending=rp, caption_pending=cp,
+            video,
+            prompt,
+            1,
+            audio=audio,
+            source=None,
+            references=refs,
+            save_kv=True,
+            reference_kv=refs_kv if cached_refs else None,
+            caption_kv=cap_kv if cached_caption else None,
+            reference_pending=rp,
+            caption_pending=cp,
         )
         return result, rp, cp
 
@@ -163,7 +171,6 @@ def test_pro_gate_handoff(monkeypatch, cached_refs, cached_caption, bf16_audio):
 def test_bf16_audio_capability(monkeypatch, rows, audio, supported, expected):
     from vllm_omni.diffusion.models.vidu_s3.kernels import eagle_gate
 
-    monkeypatch.delenv("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE", raising=False)
     monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_GATE_V2", "1")
     monkeypatch.setenv("VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2", "1")
     monkeypatch.setitem(sys.modules, "vllm_omni.platforms.npu", SimpleNamespace(is_a5=lambda d: True))

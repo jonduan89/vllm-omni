@@ -27,16 +27,6 @@ def _load_eagle_gate_v2():
     return eagle_indexed_gate_norm_modulate_v2
 
 
-@lru_cache(maxsize=1)
-def _has_dense_dsl_gate() -> bool:
-    from mindiesd import fused_ops
-
-    if not getattr(fused_ops, "EAGLE_GATE_V2_SUPPORTS_DENSE_DSL", False):
-        logger.warning_once("MindIE-SD lacks the verified dense gate reduction. Keeping CANNBot modulation.")
-        return False
-    return True
-
-
 @lru_cache(maxsize=64)
 def _has_refiner_torch_gate(rows: int) -> bool:
     from mindiesd import fused_ops
@@ -84,14 +74,12 @@ class EagleGate:
         indices: Tensor | None,
         *,
         bf16_audio: bool = False,
-        dense_dsl: bool = False,
         refiner_torch: bool = False,
     ):
         self.op = op
         self.norm_mode = norm_mode
         self.indices = indices
         self.bf16_audio = bf16_audio
-        self.dense_dsl = dense_dsl
         self.refiner_torch = refiner_torch
         self.pending: tuple[Tensor, Tensor] | None = None
 
@@ -102,9 +90,7 @@ class EagleGate:
         if x.device.type != "npu" or os.environ.get(_GATE_FLAG) != "1":
             return None
         if norm_mode == "pro" and (
-            os.environ.get("VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2", "1") != "1"
-            or x.ndim != 2
-            or x.shape[1] != 4096
+            os.environ.get("VLLM_OMNI_VIDU_EAGLE_PRO_GATE_V2", "1") != "1" or x.ndim != 2 or x.shape[1] != 4096
         ):
             return None
         if (
@@ -137,11 +123,8 @@ class EagleGate:
             and x.shape[0] in (6, 7)
             and _has_pro_bf16_audio_gate(x.shape[0])
         )
-        dense_dsl = norm_mode != "pro" and os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE") == "1"
-        if dense_dsl and (not x.is_contiguous() or not _has_dense_dsl_gate()):
-            return None
         refiner_torch = False
-        if norm_mode == "refiner" and not dense_dsl:
+        if norm_mode == "refiner":
             from ..utils import ascend_fast_mode
 
             # Match refiner_affine. Realtime uses separate FP32 square/mean/rsqrt.
@@ -154,7 +137,6 @@ class EagleGate:
             norm_mode,
             None if indices is None else indices.contiguous(),
             bf16_audio=bf16_audio,
-            dense_dsl=dense_dsl,
             refiner_torch=refiner_torch,
         )
 
@@ -165,8 +147,6 @@ class EagleGate:
         gate: Tensor | None,
         scale: Tensor | None,
         mode: str,
-        *,
-        final: bool = False,
     ) -> tuple[Tensor, Tensor | None]:
         # Flatten batch-one refiner streams. A single table row broadcasts for
         # Mini, Pro and audio. The refiner video selector indexes both tables.
@@ -182,10 +162,7 @@ class EagleGate:
             gate = None if gate is None else gate.float()
             scale = None if scale is None else scale.float()
         norm_mode = "pro_dsl" if self.norm_mode == "pro" else self.norm_mode
-        if self.dense_dsl:
-            # Only the Mini final projection uses native RMSNorm after the DSL gate.
-            norm_mode = "mini_dsl_final" if final else f"{self.norm_mode}_dsl"
-        elif self.refiner_torch:
+        if self.refiner_torch:
             norm_mode = "refiner_torch"
         residual, modulated = self.op(
             x.reshape(-1, width).contiguous(),
@@ -199,12 +176,12 @@ class EagleGate:
         )
         return residual.view_as(x), None if modulated is None else modulated.view_as(x)
 
-    def enter(self, residual: Tensor, scale: Tensor, *, final: bool = False) -> tuple[Tensor, Tensor]:
+    def enter(self, residual: Tensor, scale: Tensor) -> tuple[Tensor, Tensor]:
         """First input, previous MLP → attention, or final MLP → output projection."""
         if self.pending is None:
             updated, hidden = self._apply(residual, None, None, scale, "norm_modulate")
         else:
-            updated, hidden = self._apply(residual, *self.pending, scale, "gate_norm_modulate", final=final)
+            updated, hidden = self._apply(residual, *self.pending, scale, "gate_norm_modulate")
             self.pending = None
         assert hidden is not None
         return updated, hidden

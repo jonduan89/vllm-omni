@@ -3,7 +3,6 @@
 """Fused Vidu S3 Q/K RMSNorm and video or audio RoPE on Ascend 950."""
 
 import logging
-import os
 from functools import lru_cache
 
 import cannbotdsl as cbd
@@ -217,7 +216,16 @@ def _indices(device):
 
 
 def norm_rope(
-    x: Tensor, qw: Tensor, kw: Tensor, cos: Tensor, sin: Tensor, *, pro: bool, raw: bool, refiner: bool = False
+    x: Tensor,
+    qw: Tensor,
+    kw: Tensor,
+    cos: Tensor,
+    sin: Tensor,
+    *,
+    pro: bool,
+    raw: bool,
+    refiner: bool = False,
+    direct: bool = True,
 ):
     tokens, heads = x.shape[:2]
     shape = (tokens, heads, 128)
@@ -226,7 +234,8 @@ def norm_rope(
     idx = _indices(x.device)
     qw, kw = qw.detach(), kw.detach()
     if (
-        tokens > 0
+        direct
+        and tokens > 0
         and heads in (8, 32)
         and not refiner
         and x.shape[2:] == (3, 128)
@@ -235,7 +244,6 @@ def norm_rope(
         and qw.dtype == kw.dtype == torch.bfloat16
         and cos.shape == sin.shape == (tokens, 64)
         and cos.dtype == sin.dtype == torch.float32
-        and os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE_DIRECT", "1") == "1"
         and hasattr(cbd, "export_device")
         and x.device.type == "npu"
         and x.device.index == torch.npu.current_device()

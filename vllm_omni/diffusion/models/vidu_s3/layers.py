@@ -96,12 +96,6 @@ class ViduProjections:
 class ViduS3BackboneBlock(nn.Module):
     def modulate(self, x: Tensor, scale: Tensor, residual: Tensor | None = None) -> Tensor:
         """Apply the block's non-affine norm, modulation and optional residual."""
-        if x.device.type == "npu":
-            from vllm_omni.platforms.npu.models.vidu_s3 import fused_rms_affine
-
-            result = fused_rms_affine(x, scale, residual)
-            if result is not None:
-                return result
         delta = self.norm(x) * scale
         return delta if residual is None else residual + delta
 
