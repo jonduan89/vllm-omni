@@ -1,0 +1,470 @@
+{
+  "warmup": {
+    "sha256": "18d0483fc80daffe4fcceb72f944a1f98698987117aa0f536598a2568ac7668d",
+    "bytes": 20951598,
+    "streams": {
+      "video": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 768,
+        "height": 1376,
+        "r_frame_rate": "24/1",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "VideoHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      },
+      "audio": {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1,
+        "r_frame_rate": "0/0",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "SoundHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      }
+    },
+    "decoded": {
+      "video": {
+        "frames": 241,
+        "start_s": 0.0,
+        "end_s": 10.041666666666666,
+        "duration_s": 10.041666666666666,
+        "max_abs_gap_s": 6.666666676480304e-07
+      },
+      "audio": {
+        "frames": 473,
+        "start_s": -0.021333,
+        "end_s": 10.069333333333333,
+        "duration_s": 10.090666333333333,
+        "max_abs_gap_s": 6.666666685362088e-07
+      }
+    },
+    "audio_minus_video_s": {
+      "start_s": -0.021333,
+      "end_s": 0.027666666666666728
+    }
+  },
+  "timed1": {
+    "sha256": "18d0483fc80daffe4fcceb72f944a1f98698987117aa0f536598a2568ac7668d",
+    "bytes": 20951598,
+    "streams": {
+      "video": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 768,
+        "height": 1376,
+        "r_frame_rate": "24/1",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "VideoHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      },
+      "audio": {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1,
+        "r_frame_rate": "0/0",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "SoundHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      }
+    },
+    "decoded": {
+      "video": {
+        "frames": 241,
+        "start_s": 0.0,
+        "end_s": 10.041666666666666,
+        "duration_s": 10.041666666666666,
+        "max_abs_gap_s": 6.666666676480304e-07
+      },
+      "audio": {
+        "frames": 473,
+        "start_s": -0.021333,
+        "end_s": 10.069333333333333,
+        "duration_s": 10.090666333333333,
+        "max_abs_gap_s": 6.666666685362088e-07
+      }
+    },
+    "audio_minus_video_s": {
+      "start_s": -0.021333,
+      "end_s": 0.027666666666666728
+    }
+  },
+  "timed2": {
+    "sha256": "18d0483fc80daffe4fcceb72f944a1f98698987117aa0f536598a2568ac7668d",
+    "bytes": 20951598,
+    "streams": {
+      "video": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 768,
+        "height": 1376,
+        "r_frame_rate": "24/1",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "VideoHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      },
+      "audio": {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1,
+        "r_frame_rate": "0/0",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "SoundHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      }
+    },
+    "decoded": {
+      "video": {
+        "frames": 241,
+        "start_s": 0.0,
+        "end_s": 10.041666666666666,
+        "duration_s": 10.041666666666666,
+        "max_abs_gap_s": 6.666666676480304e-07
+      },
+      "audio": {
+        "frames": 473,
+        "start_s": -0.021333,
+        "end_s": 10.069333333333333,
+        "duration_s": 10.090666333333333,
+        "max_abs_gap_s": 6.666666685362088e-07
+      }
+    },
+    "audio_minus_video_s": {
+      "start_s": -0.021333,
+      "end_s": 0.027666666666666728
+    }
+  },
+  "timed3": {
+    "sha256": "18d0483fc80daffe4fcceb72f944a1f98698987117aa0f536598a2568ac7668d",
+    "bytes": 20951598,
+    "streams": {
+      "video": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 768,
+        "height": 1376,
+        "r_frame_rate": "24/1",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "VideoHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      },
+      "audio": {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1,
+        "r_frame_rate": "0/0",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "SoundHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      }
+    },
+    "decoded": {
+      "video": {
+        "frames": 241,
+        "start_s": 0.0,
+        "end_s": 10.041666666666666,
+        "duration_s": 10.041666666666666,
+        "max_abs_gap_s": 6.666666676480304e-07
+      },
+      "audio": {
+        "frames": 473,
+        "start_s": -0.021333,
+        "end_s": 10.069333333333333,
+        "duration_s": 10.090666333333333,
+        "max_abs_gap_s": 6.666666685362088e-07
+      }
+    },
+    "audio_minus_video_s": {
+      "start_s": -0.021333,
+      "end_s": 0.027666666666666728
+    }
+  },
+  "timed4": {
+    "sha256": "18d0483fc80daffe4fcceb72f944a1f98698987117aa0f536598a2568ac7668d",
+    "bytes": 20951598,
+    "streams": {
+      "video": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 768,
+        "height": 1376,
+        "r_frame_rate": "24/1",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "VideoHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      },
+      "audio": {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1,
+        "r_frame_rate": "0/0",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "SoundHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      }
+    },
+    "decoded": {
+      "video": {
+        "frames": 241,
+        "start_s": 0.0,
+        "end_s": 10.041666666666666,
+        "duration_s": 10.041666666666666,
+        "max_abs_gap_s": 6.666666676480304e-07
+      },
+      "audio": {
+        "frames": 473,
+        "start_s": -0.021333,
+        "end_s": 10.069333333333333,
+        "duration_s": 10.090666333333333,
+        "max_abs_gap_s": 6.666666685362088e-07
+      }
+    },
+    "audio_minus_video_s": {
+      "start_s": -0.021333,
+      "end_s": 0.027666666666666728
+    }
+  },
+  "timed5": {
+    "sha256": "18d0483fc80daffe4fcceb72f944a1f98698987117aa0f536598a2568ac7668d",
+    "bytes": 20951598,
+    "streams": {
+      "video": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "width": 768,
+        "height": 1376,
+        "r_frame_rate": "24/1",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "VideoHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      },
+      "audio": {
+        "codec_name": "aac",
+        "codec_type": "audio",
+        "sample_rate": "48000",
+        "channels": 1,
+        "r_frame_rate": "0/0",
+        "disposition": {
+          "default": 1,
+          "dub": 0,
+          "original": 0,
+          "comment": 0,
+          "lyrics": 0,
+          "karaoke": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0,
+          "clean_effects": 0,
+          "attached_pic": 0,
+          "timed_thumbnails": 0
+        },
+        "tags": {
+          "language": "und",
+          "handler_name": "SoundHandler",
+          "vendor_id": "[0][0][0][0]"
+        }
+      }
+    },
+    "decoded": {
+      "video": {
+        "frames": 241,
+        "start_s": 0.0,
+        "end_s": 10.041666666666666,
+        "duration_s": 10.041666666666666,
+        "max_abs_gap_s": 6.666666676480304e-07
+      },
+      "audio": {
+        "frames": 473,
+        "start_s": -0.021333,
+        "end_s": 10.069333333333333,
+        "duration_s": 10.090666333333333,
+        "max_abs_gap_s": 6.666666685362088e-07
+      }
+    },
+    "audio_minus_video_s": {
+      "start_s": -0.021333,
+      "end_s": 0.027666666666666728
+    }
+  }
+}

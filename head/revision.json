@@ -1,0 +1,12 @@
+{
+  "omni": "2f506de673248a41ba628755fbcdfc7b14f05ae2",
+  "phase": "clean",
+  "frames": 241,
+  "vae_degree": 4,
+  "repeats": 5,
+  "env": {
+    "ASCEND_RT_VISIBLE_DEVICES": "0,1,2,3",
+    "HCCL_ALGO": "allgather:mesh;reducescatter:mesh",
+    "OMP_NUM_THREADS": "8"
+  }
+}
